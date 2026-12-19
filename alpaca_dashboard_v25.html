@@ -1410,6 +1410,23 @@ const WS = (() => {
   }
 
   let sock = null, retryTimer = null, connectTimer = null, currentUrl = '';
+  let everOpened = false, failCount = 0;
+
+  // If the wss:// websocket on 8764 keeps failing before it ever opens, the
+  // browser most likely hasn't accepted the self-signed certificate for that
+  // port yet. Send the browser to https://host:8764/ once (per tab session);
+  // after the user accepts the warning, the bot sends it right back here.
+  function maybeFixCert() {
+    if (everOpened || location.protocol !== 'https:') return;
+    if (params().get('ws')) return;                      // manual override
+    let tried = false;
+    try { tried = sessionStorage.getItem('certFixTried') === '1'; } catch (e) {}
+    if (tried || failCount < 2) return;
+    try { sessionStorage.setItem('certFixTried', '1'); } catch (e) {}
+    const port = params().get('wsPort') || String(window.DASH_WS_PORT || 8764);
+    setStatus('accepting websocket certificate → opening port ' + port, false);
+    location.href = `https://${location.hostname}:${port}/`;
+  }
 
   function setStatus(text, live) {
     const t = $('conn-txt'); if (t) t.textContent = text;
@@ -1452,6 +1469,8 @@ const WS = (() => {
     s.onopen = () => {
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
       console.log('[ws] open');
+      everOpened = true; failCount = 0;
+      try { sessionStorage.removeItem('certFixTried'); } catch (e) {}
       setStatus(`connected → ${shown}`, true);
     };
     s.onmessage = (ev) => {
@@ -1471,6 +1490,7 @@ const WS = (() => {
         setStatus(`disconnected (code ${code}) — retrying → ${shown}`, false);
       }
       sock = null;
+      if (!everOpened && code !== 4401) { failCount++; maybeFixCert(); }
       scheduleRetry();
     };
   }

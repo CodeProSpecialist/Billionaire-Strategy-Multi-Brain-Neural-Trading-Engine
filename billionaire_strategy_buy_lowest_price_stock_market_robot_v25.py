@@ -25027,6 +25027,7 @@ class DashboardWSEngine:
             ping_interval=20, ping_timeout=20,
             max_size=self._MAX_MSG_BYTES,
             ssl=ssl_ctx,
+            process_request=self._cert_accept_page,
         )
         server = None
         self._start_https_page_server(ssl_ctx)
@@ -25095,6 +25096,43 @@ class DashboardWSEngine:
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(cert, key)
         return ctx
+
+    # ---- certificate helper on port 8764 --------------------------------
+    # The dashboard page sends the browser here when the websocket can't
+    # connect (usually because the self-signed cert hasn't been accepted for
+    # port 8764 yet). Once the user accepts the browser's warning, this plain
+    # GET gets a tiny page that jumps straight back to the dashboard on 8765.
+    # Real websocket upgrades pass through untouched.
+    def _cert_accept_page(self, a, b):
+        from http import HTTPStatus
+        if hasattr(b, 'headers') and hasattr(a, 'respond'):   # new API
+            headers = b.headers
+        else:                                                  # legacy API
+            headers = b
+        if 'websocket' in str(headers.get('Upgrade', '')).lower():
+            return None
+        host = str(headers.get('Host', '') or '').strip()
+        if host.startswith('['):
+            hostname = host.split(']')[0] + ']'
+        else:
+            hostname = host.split(':')[0] or '127.0.0.1'
+        back = f"https://{hostname}:{self.port}/"
+        body = (
+            "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+            f"<meta http-equiv='refresh' content='1;url={back}'>"
+            "<title>Certificate accepted</title></head>"
+            "<body style='font-family:sans-serif;background:#111;color:#eee;padding:2em'>"
+            "<h2>Certificate accepted for the dashboard websocket.</h2>"
+            f"<p>Returning to the dashboard&hellip; <a style='color:#6cf' href='{back}'>{back}</a></p>"
+            f"<script>location.replace({back!r});</script></body></html>"
+        ).encode()
+        hdrs = [('Content-Type', 'text/html; charset=utf-8'), ('Cache-Control', 'no-store')]
+        if hasattr(a, 'respond'):
+            from websockets.http11 import Response
+            from websockets.datastructures import Headers
+            h = Headers(hdrs); h['Content-Length'] = str(len(body))
+            return Response(200, 'OK', h, body)
+        return HTTPStatus.OK, hdrs, body
 
     # ---- HTTPS page server on port 8765 (page only, never a websocket) --
     def _start_https_page_server(self, ssl_ctx):
