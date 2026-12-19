@@ -741,7 +741,38 @@ Browsers trust it with no setup on your phone or computer.
 
 Open `https://<that-address>:8765/`. The website login is still required.
 
-**Fallback:** if Let's Encrypt can't be set up yet (for example port 80 isn't
-forwarded), the robot uses a certificate from its own certificate authority
-and retries Let's Encrypt once a day. To trust that one on a device, open
-`https://<robot-ip>:8765/setup` and follow the steps there.
+### Fallback: the robot's own certificate authority
+
+If Let's Encrypt can't be set up yet (for example port 80 isn't forwarded, or
+sudo isn't available), the robot uses a certificate signed by its own private
+certificate authority and retries Let's Encrypt once a day.
+
+- The certificate authority (`dashboard_ca.pem`) is made once and is valid
+  10 years. Install it one time on each phone or computer and Safari, Chrome
+  and Firefox show the padlock.
+- The dashboard certificate it signs (`dashboard_cert.pem`) names `localhost`,
+  the computer's name, `127.0.0.1` and your LAN IP. It lasts 397 days and
+  renews itself a week before it expires or when your LAN IP changes, and it
+  stays trusted on devices that already installed the certificate authority.
+- Keep `dashboard_ca_key.pem` private. It is in `.gitignore`.
+
+To trust it on a device:
+
+1. Start the robot, then open `https://<robot-ip>:8765/setup` (no login needed).
+2. Check that the CA fingerprint on that page matches the one printed in the
+   robot's terminal.
+3. Download `/ca.crt` and follow the steps for your device on that page:
+   - **iPhone / iPad:** open the page in Safari, download, then Settings →
+     Profile Downloaded → Install, then Settings → General → About →
+     Certificate Trust Settings → turn it ON.
+   - **Mac:** double-click the file → Keychain Access → Trust → Always Trust.
+   - **Windows:** double-click → Install Certificate → Local Machine →
+     Trusted Root Certification Authorities.
+   - **Linux Chrome / desktop Firefox:** certificate settings → Authorities →
+     Import → tick "identify websites".
+   - **Android:** Settings → Security → Encryption & credentials → Install a
+     certificate → CA certificate.
+
+To use a certificate file of your own instead of either option, set
+`BOT_DASHBOARD_CERT` and `BOT_DASHBOARD_KEY`. The website login is required
+with every option.
