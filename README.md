@@ -180,7 +180,25 @@ alpaca_dashboard_v25.html?wsPort=8764&token=YOUR_TOKEN
 
 **First run takes a while.** The brains pretrain before the first trade: Brain B (risk) and Brain D (portfolio) on 20,000 synthetic snapshots each, then the timing brain's head on real historical sequences, then Brain F (bullish picker). On CPU this is tens of minutes. It happens once — the models are cached on disk and reloaded after that. The NYSE Trading Floor also trains its XGBoost, TensorFlow and scikit-learn brains on the first start (about 30 days of 1-minute bars); until they finish, only its Momentum and Order Book brains vote.
 
-> ⚠️ The dashboard listens on port **8765**. If another program on the host already uses that port, set `BOT_DASHBOARD_PORT` to something else.
+### How the dashboard connection works (ports 8765 and 8764)
+
+| Port | What it is | Encrypted? |
+|---|---|---|
+| **8765** | HTTPS dashboard page (self-signed certificate) | Yes (TLS) |
+| **8764** | The dashboard WebSocket server | **No** — plain `ws://` |
+
+- **In a browser:** open `https://SERVER_IP:8765/`. Browsers refuse a plain `ws://` connection from an `https://` page, so the page opens its websocket back to port **8765**. The robot relays every message on that connection to the unencrypted websocket at `ws://127.0.0.1:8764`. The browser traffic rides inside 8765's encrypted connection, while the websocket server itself stays unencrypted.
+- **Other programs on your network** can connect straight to `ws://SERVER_IP:8764` (add `?token=YOUR_TOKEN` if you set one).
+- **You only accept the certificate once**, on 8765. Port 8764 has no certificate.
+- **Login / token** is checked on 8764, so it covers both routes.
+- **Firewall:** for browser access only 8765 needs to be open. Open 8764 too only if other machines connect to the websocket directly.
+
+```
+Browser ──HTTPS / wss──▶ :8765 (TLS) ──relay──▶ ws://127.0.0.1:8764 (unencrypted websocket)
+Program on LAN ─────────── ws:// ─────────────▶ :8764
+```
+
+> ⚠️ Ports in use? Change the page port with `BOT_DASHBOARD_PORT` (default 8765) and the websocket port with `BOT_DASHBOARD_WS_PORT` (default 8764).
 
 ---
 
