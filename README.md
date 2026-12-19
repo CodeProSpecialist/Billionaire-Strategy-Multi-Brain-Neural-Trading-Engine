@@ -721,3 +721,15 @@ The leaf certificate renews itself (397 days, or when the LAN IP changes) and
 stays trusted. Keep `dashboard_ca_key.pem` private — it is in `.gitignore`.
 A real certificate (Let's Encrypt, `tailscale cert`) can still be used via
 `BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY`.
+
+### Best option: free Let's Encrypt certificate (no device setup)
+
+On the machine that runs the robot, with port 80 forwarded to it from the internet:
+
+    sudo bash setup_https_letsencrypt.sh <public-ip-or-domain>
+
+The script installs certbot, gets the certificate, copies it to
+`~/.billionaire_robot_cert.pem` / `~/.billionaire_robot_key.pem` and turns on
+automatic renewal. The robot uses those files automatically, ahead of the
+private CA, and reloads a renewed certificate within an hour without a
+restart. Open `https://<that-address>:8765/`; the website login is still required.

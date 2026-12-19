@@ -25269,6 +25269,13 @@ class DashboardWSEngine:
         here = os.path.dirname(os.path.abspath(__file__))
         env_cert = os.environ.get('BOT_DASHBOARD_CERT', '').strip()
         env_key = os.environ.get('BOT_DASHBOARD_KEY', '').strip()
+        # Let's Encrypt certificate installed by setup_https_letsencrypt.sh
+        # is used automatically (publicly trusted, no warning, no device setup).
+        le_cert = os.path.expanduser('~/.billionaire_robot_cert.pem')
+        le_key = os.path.expanduser('~/.billionaire_robot_key.pem')
+        if not (env_cert and env_key) and os.access(le_cert, os.R_OK) and os.access(le_key, os.R_OK):
+            env_cert, env_key = le_cert, le_key
+            print(f"[dashboard] using Let's Encrypt certificate {le_cert}")
         cert = env_cert or os.path.join(here, 'dashboard_cert.pem')
         key = env_key or os.path.join(here, 'dashboard_key.pem')
         names, addresses = cls._local_hostnames()
@@ -25300,7 +25307,30 @@ class DashboardWSEngine:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2   # 1.0/1.1 are broken
         ctx.load_cert_chain(cert, key)
+        if env_cert and env_key:
+            cls._start_cert_reload(ctx, cert, key)
         return ctx
+
+    @staticmethod
+    def _start_cert_reload(ctx, cert, key):
+        # Let's Encrypt IP certificates last ~6 days and renew every few
+        # days; load the renewed files into the live context (new
+        # connections use them) without restarting the robot.
+        def stamp():
+            try: return (os.path.getmtime(cert), os.path.getmtime(key))
+            except OSError: return None
+        def loop(last=stamp()):
+            while True:
+                time.sleep(3600)
+                now = stamp()
+                if now and now != last:
+                    try:
+                        ctx.load_cert_chain(cert, key)
+                        last = now
+                        print("[dashboard] reloaded renewed HTTPS certificate")
+                    except Exception as e:
+                        logging.warning(f"[dashboard] certificate reload failed, keeping old one: {e}")
+        threading.Thread(target=loop, name='dash-cert-reload', daemon=True).start()
 
     # ---- certificate helper on port 8764 --------------------------------
     # The dashboard page sends the browser here when the websocket can't
