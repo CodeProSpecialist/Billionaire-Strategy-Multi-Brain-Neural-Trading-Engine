@@ -25014,28 +25014,25 @@ class DashboardWSEngine:
     # ---- server ---------------------------------------------------------
     async def _serve_forever(self):
         import asyncio
+        # Port 8764 (DASHBOARD_SOCKET_PORT): the real websocket, UNENCRYPTED
+        # plain ws://. Port 8765 (self.port): HTTPS page; any websocket that
+        # arrives on 8765 is tunneled to ws://127.0.0.1:8764, so the browser's
+        # traffic rides inside 8765's encrypted connection while the websocket
+        # server itself stays unencrypted.
+        ws_server = await self._ws_mod.serve(
+            self._client_handler, self.host, DASHBOARD_SOCKET_PORT,
+            ping_interval=20, ping_timeout=20,
+            max_size=self._MAX_MSG_BYTES,
+        )
         server = await self._ws_mod.serve(
-            self._client_handler, self.host, self.port,
+            self._tunnel_handler, self.host, self.port,
             ping_interval=20, ping_timeout=20,
             max_size=self._MAX_MSG_BYTES,
             process_request=self._http_page,
-            # HTTPS page + websocket share ONE TLS port: the ws frames ride
-            # inside the server's encrypted connection on the same port.
             ssl=self._ssl_context(),
         )
-        # Dedicated websocket listener on DASHBOARD_SOCKET_PORT (default 8764),
-        # tunneled through the same TLS cert as the HTTPS page.
-        ws_server = None
-        if DASHBOARD_SOCKET_PORT != self.port:
-            ws_server = await self._ws_mod.serve(
-                self._client_handler, self.host, DASHBOARD_SOCKET_PORT,
-                ping_interval=20, ping_timeout=20,
-                max_size=self._MAX_MSG_BYTES,
-                process_request=self._http_page,
-                ssl=self._ssl_context(),
-            )
         print(f"[dashboard] open https://<server-ip>:{self.port}/ in a browser "
-              f"(websocket on port {DASHBOARD_SOCKET_PORT})")
+              f"(unencrypted websocket ws://:{DASHBOARD_SOCKET_PORT}, tunneled through {self.port})")
         logging.info(f"[dashboard] listening on ws://{self.host}:{self.port}")
         try:
             while not self._stop.is_set():
@@ -25171,6 +25168,33 @@ class DashboardWSEngine:
         return bool(_DASHBOARD_TOKEN) and hmac.compare_digest(tok.encode(), _DASHBOARD_TOKEN.encode())
 
     # ---- per-client -----------------------------------------------------
+    async def _tunnel_handler(self, ws):
+        """Relay a websocket from the HTTPS port to the plain ws:// port 8764."""
+        import asyncio
+        path = ''
+        req = getattr(ws, 'request', None)
+        if req is not None:
+            path = getattr(req, 'path', '') or ''
+        if not path:
+            path = getattr(ws, 'path', '') or '/'
+        target = f"ws://127.0.0.1:{DASHBOARD_SOCKET_PORT}{path}"
+        try:
+            async with self._ws_mod.connect(target, max_size=self._MAX_MSG_BYTES,
+                                            ping_interval=20, ping_timeout=20) as up:
+                async def pipe(src, dst):
+                    async for m in src:
+                        await dst.send(m)
+                tasks = [asyncio.ensure_future(pipe(ws, up)),
+                         asyncio.ensure_future(pipe(up, ws))]
+                done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                for t in pending: t.cancel()
+                code = getattr(up, 'close_code', None)
+                if code:
+                    try: await ws.close(code=code, reason=getattr(up, 'close_reason', '') or '')
+                    except Exception: pass
+        except Exception as e:
+            logging.debug(f"[dashboard] tunnel closed: {e}")
+
     async def _client_handler(self, ws):
         import json
         addr = getattr(ws, 'remote_address', ('?', '?'))

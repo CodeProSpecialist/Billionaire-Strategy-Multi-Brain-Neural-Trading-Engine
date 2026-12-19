@@ -1406,8 +1406,10 @@ const WS = (() => {
     // Page served by the bot over HTTPS: tunnel the websocket through the
     // same encrypted host:port the page came from (browsers block plain
     // ws:// from an https page, so it rides inside that TLS connection).
-    if (location.protocol === 'https:' && location.hostname) {
-      return `wss://${location.hostname}:${port}${qs}`;
+    // HTTPS page: go through the page's own encrypted port; the server
+    // tunnels it to the unencrypted ws:// websocket on 8764.
+    if (location.protocol === 'https:' && location.host) {
+      return `wss://${location.host}${qs}`;
     }
     const host   = location.hostname || '127.0.0.1';
     return `ws://${host}:${port}${qs}`;

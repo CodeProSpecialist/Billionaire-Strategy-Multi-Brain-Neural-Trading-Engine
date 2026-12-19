@@ -149,7 +149,7 @@ Put these in `~/.bashrc` so they survive a reboot. **Start on paper.** Switch th
 | `BOT_DASHBOARD_HOST` | `0.0.0.0` | Dashboard WebSocket bind address (set `127.0.0.1` for localhost only) |
 | `BOT_DASHBOARD_USER` / `BOT_DASHBOARD_PASS` | *(asked at startup)* | Dashboard website login; if unset, the bot asks once at first start and saves it as a salted scrypt hash in `dashboard_login.json` (run with `--reset-dashboard-login` to change) |
 | `BOT_DASHBOARD_PORT` | `8765` | Dashboard HTTPS page port |
-| `BOT_DASHBOARD_WS_PORT` | `8764` | Dashboard WebSocket port (TLS, same cert) |
+| `BOT_DASHBOARD_WS_PORT` | `8764` | Dashboard WebSocket port (plain unencrypted ws://; HTTPS page tunnels to it) |
 | `BOT_DASHBOARD_TOKEN` | *(none)* | Shared secret; the dashboard must pass `?token=` to connect |
 | `NYSE_FLOOR_DISABLED` | *(unset)* | Set to `1` to keep the NYSE Trading Floor from starting |
 | `NYSE_FLOOR_NO_NATIVE` | *(unset)* | Set to `1` to skip the C++23 engine and use the numpy math |
@@ -173,7 +173,7 @@ xdg-open alpaca_dashboard_v25.html
 If the dashboard is on another machine, or you changed the port:
 
 ```
-https://SERVER_IP:8765/         # bot serves the page over HTTPS; websocket on port 8764 (accept the cert once at https://SERVER_IP:8764/ too) — remote access
+https://SERVER_IP:8765/         # bot serves the page over HTTPS; unencrypted ws:// websocket on 8764 is tunneled through 8765 — remote access
 alpaca_dashboard_v25.html?ws=ws://192.168.1.40:8764
 alpaca_dashboard_v25.html?wsPort=8764&token=YOUR_TOKEN
 ```
