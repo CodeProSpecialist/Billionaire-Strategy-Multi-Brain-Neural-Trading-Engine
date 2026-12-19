@@ -147,6 +147,7 @@ Put these in `~/.bashrc` so they survive a reboot. **Start on paper.** Switch th
 | Variable | Default | Purpose |
 |---|---|---|
 | `BOT_DASHBOARD_HOST` | `0.0.0.0` | Dashboard WebSocket bind address (set `127.0.0.1` for localhost only) |
+| `BOT_DASHBOARD_USER` / `BOT_DASHBOARD_PASS` | *(asked at startup)* | Dashboard website login; if unset, the bot asks for a username/password when it starts |
 | `BOT_DASHBOARD_PORT` | `8765` | Dashboard WebSocket port |
 | `BOT_DASHBOARD_TOKEN` | *(none)* | Shared secret; the dashboard must pass `?token=` to connect |
 | `NYSE_FLOOR_DISABLED` | *(unset)* | Set to `1` to keep the NYSE Trading Floor from starting |

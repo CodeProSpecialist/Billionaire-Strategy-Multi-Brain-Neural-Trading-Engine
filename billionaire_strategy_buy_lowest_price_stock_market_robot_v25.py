@@ -9992,6 +9992,58 @@ def decision_log_snapshot(n=50):
 # The dashboard binds to 0.0.0.0:8765 by default (reachable on your LAN),
 # so set BOT_DASHBOARD_TOKEN in your shell if the network is not trusted.
 _DASHBOARD_TOKEN = os.environ.get('BOT_DASHBOARD_TOKEN', '').strip() or None
+# ═══ Dashboard website login (username/password) ═════════════════════════
+# Asked on program startup (or BOT_DASHBOARD_USER / BOT_DASHBOARD_PASS env).
+# The webpage uses HTTP Basic auth; after a good login the page receives a
+# random per-run session token that the WebSocket then requires.
+import secrets as _dash_secrets
+_DASH_USER = None
+_DASH_PASS = None
+_DASH_SESSION_TOKEN = _dash_secrets.token_urlsafe(32)
+
+def _prompt_dashboard_login():
+    """Ask for the dashboard website username/password. Returns True if set."""
+    global _DASH_USER, _DASH_PASS
+    import getpass, sys
+    u = os.environ.get('BOT_DASHBOARD_USER', '').strip()
+    p = os.environ.get('BOT_DASHBOARD_PASS', '')
+    if u and p:
+        _DASH_USER, _DASH_PASS = u, p
+        print(f"[dashboard] website login set from environment (user: {u})")
+        return True
+    if not sys.stdin or not sys.stdin.isatty():
+        print("[dashboard] no terminal to ask for a login and BOT_DASHBOARD_USER/"
+              "BOT_DASHBOARD_PASS not set — dashboard website DISABLED.")
+        return False
+    print("\n=== Dashboard website login (password protected) ===")
+    while True:
+        u = input("Choose dashboard username: ").strip()
+        if not u:
+            print("  Username cannot be empty."); continue
+        p1 = getpass.getpass("Choose dashboard password: ")
+        if len(p1) < 4:
+            print("  Password must be at least 4 characters."); continue
+        if getpass.getpass("Confirm password: ") != p1:
+            print("  Passwords did not match, try again."); continue
+        break
+    _DASH_USER, _DASH_PASS = u, p1
+    print(f"[dashboard] website login set (user: {u})\n")
+    return True
+
+def _dash_basic_auth_ok(header_value):
+    import base64, hmac
+    if not _DASH_USER:
+        return False
+    try:
+        scheme, _, b64 = str(header_value or '').partition(' ')
+        if scheme.lower() != 'basic':
+            return False
+        u, _, p = base64.b64decode(b64.strip()).decode('utf-8').partition(':')
+    except Exception:
+        return False
+    return (hmac.compare_digest(u.encode(), _DASH_USER.encode())
+            & hmac.compare_digest(p.encode(), _DASH_PASS.encode()))
+
 if _DASHBOARD_TOKEN:
     logging.info("[dashboard] token auth ENABLED "
                  "(reject connections without matching ?token=)")
@@ -24954,7 +25006,22 @@ class DashboardWSEngine:
             path, headers = a, b
         if 'websocket' in str(headers.get('Upgrade', '')).lower():
             return None                                        # real WS client → continue handshake
+        if not _dash_basic_auth_ok(headers.get('Authorization', '')):
+            code, body = 401, b'Login required'
+            hdrs = [('Content-Type', 'text/plain'),
+                    ('WWW-Authenticate', 'Basic realm="Trading Bot Dashboard", charset="UTF-8"')]
+            if hasattr(a, 'respond'):
+                from websockets.http11 import Response
+                from websockets.datastructures import Headers
+                h = Headers(hdrs); h['Content-Length'] = str(len(body))
+                return Response(code, 'Unauthorized', h, body)
+            return HTTPStatus(code), hdrs, body
         code, body = self._page_bytes()
+        if code == 200:
+            inject = ("<script>try{localStorage.setItem('dashToken',%r)}catch(e){}</script>"
+                      % _DASH_SESSION_TOKEN).encode()
+            i = body.lower().find(b'<head>')
+            body = body[:i+6] + inject + body[i+6:] if i >= 0 else inject + body
         hdrs = [('Content-Type', 'text/html; charset=utf-8' if code == 200 else 'text/plain'),
                 ('Cache-Control', 'no-store')]
         if hasattr(a, 'respond'):
@@ -24978,7 +25045,8 @@ class DashboardWSEngine:
             return ''
 
     def _auth_ok(self, ws):
-        if not _DASHBOARD_TOKEN:
+        import hmac
+        if not _DASHBOARD_TOKEN and not _DASH_USER:
             return True
         # websockets v10: ws.path; v11+: ws.request.path
         path = ''
@@ -24987,7 +25055,10 @@ class DashboardWSEngine:
             path = getattr(req, 'path', '') or ''
         if not path:
             path = getattr(ws, 'path', '') or ''
-        return self._extract_token(path) == _DASHBOARD_TOKEN
+        tok = self._extract_token(path) or ''
+        if _DASH_USER and hmac.compare_digest(tok.encode(), _DASH_SESSION_TOKEN.encode()):
+            return True
+        return bool(_DASHBOARD_TOKEN) and hmac.compare_digest(tok.encode(), _DASHBOARD_TOKEN.encode())
 
     # ---- per-client -----------------------------------------------------
     async def _client_handler(self, ws):
@@ -30613,7 +30684,7 @@ def main():
 
     # Start the WebSocket dashboard server early so the browser can see boot.
     # No-op if `websockets` isn't installed.
-    if DASHBOARD_WS_ENABLED:
+    if DASHBOARD_WS_ENABLED and _prompt_dashboard_login():
         try:
             dashboard_ws.start()
         except Exception as e:
