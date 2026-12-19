@@ -24917,7 +24917,9 @@ class DashboardWSEngine:
             self._client_handler, self.host, self.port,
             ping_interval=20, ping_timeout=20,
             max_size=self._MAX_MSG_BYTES,
+            process_request=self._http_page,
         )
+        print(f"[dashboard] open http://<server-ip>:{self.port}/ in a browser")
         logging.info(f"[dashboard] listening on ws://{self.host}:{self.port}")
         try:
             while not self._stop.is_set():
@@ -24930,6 +24932,37 @@ class DashboardWSEngine:
             server.close()
             try: await server.wait_closed()
             except Exception: pass
+
+    # ---- plain-HTTP page on the same port ------------------------------
+    # A normal browser GET (no WebSocket upgrade) gets alpaca_dashboard_v25.html,
+    # so http://SERVER_IP:8765/ works remotely. The page then connects back to
+    # ws://SERVER_IP:8765 by itself. Works with websockets legacy (<=13) and new (14+) APIs.
+    @staticmethod
+    def _page_bytes():
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'alpaca_dashboard_v25.html')
+        try:
+            with open(p, 'rb') as fh:
+                return 200, fh.read()
+        except Exception:
+            return 404, b'alpaca_dashboard_v25.html not found next to the bot script'
+
+    def _http_page(self, a, b):
+        from http import HTTPStatus
+        if hasattr(b, 'headers') and hasattr(a, 'respond'):   # new API: (connection, request)
+            headers, path = b.headers, b.path
+        else:                                                  # legacy: (path, headers)
+            path, headers = a, b
+        if 'websocket' in str(headers.get('Upgrade', '')).lower():
+            return None                                        # real WS client → continue handshake
+        code, body = self._page_bytes()
+        hdrs = [('Content-Type', 'text/html; charset=utf-8' if code == 200 else 'text/plain'),
+                ('Cache-Control', 'no-store')]
+        if hasattr(a, 'respond'):
+            from websockets.http11 import Response
+            from websockets.datastructures import Headers
+            h = Headers(hdrs); h['Content-Length'] = str(len(body))
+            return Response(code, HTTPStatus(code).phrase, h, body)
+        return HTTPStatus(code), hdrs, body
 
     # ---- token auth (version-portable) ---------------------------------
     @staticmethod
