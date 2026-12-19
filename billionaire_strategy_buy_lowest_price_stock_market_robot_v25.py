@@ -25031,8 +25031,9 @@ class DashboardWSEngine:
         )
         server = None
         self._start_https_page_server(ssl_ctx)
-        print(f"[dashboard] open https://<server-ip>:{self.port}/ in a browser "
-              f"(websocket wss://<server-ip>:{DASHBOARD_SOCKET_PORT})")
+        for _a in [a for a in getattr(self, '_lan_addresses', []) if ':' not in a] or ['<server-ip>']:
+            print(f"[dashboard] open https://{_a}:{self.port}/ in a browser "
+                  f"(websocket wss://{_a}:{DASHBOARD_SOCKET_PORT})")
         logging.info(f"[dashboard] page https://{self.host}:{self.port}  "
                      f"websocket wss://{self.host}:{DASHBOARD_SOCKET_PORT}")
         try:
@@ -25054,46 +25055,155 @@ class DashboardWSEngine:
                 except Exception: pass
 
     # ---- HTTPS / WSS ----------------------------------------------------
-    # Uses BOT_DASHBOARD_CERT + BOT_DASHBOARD_KEY if set (e.g. a real
-    # Let's Encrypt cert). Otherwise creates a self-signed certificate once,
-    # saved next to the script as dashboard_cert.pem / dashboard_key.pem.
+    # Same certificate handling as the Free-Car-Charger dashboard
+    # (chargepoint_watch.py):
+    #   * BOT_DASHBOARD_CERT + BOT_DASHBOARD_KEY, if set, are used as-is
+    #     (e.g. a real Let's Encrypt cert) and never rewritten.
+    #   * Otherwise a self-signed cert is kept next to the script as
+    #     dashboard_cert.pem / dashboard_key.pem.  Its subjectAltName lists
+    #     localhost, this machine's hostname, 127.0.0.1, ::1 and the current
+    #     LAN IP, so the browser offers "proceed anyway" whether the page is
+    #     opened locally or from a phone on the LAN.
+    #   * Valid 397 days (Safari/Chrome reject self-signed leaves that live
+    #     longer).  Renewed automatically a week before expiry, or when DHCP
+    #     hands out a new LAN IP that the cert does not name.
+    #   * BOT_DASHBOARD_REGENERATE_CERT=1 forces a fresh certificate.
+    DASHBOARD_CERT_DAYS = 397
+
     @staticmethod
-    def _ssl_context():
-        import ssl, subprocess
+    def _local_hostnames():
+        import socket
+        names, addresses = ["localhost"], ["127.0.0.1", "::1"]
+        try:
+            h = socket.gethostname()
+            if h and h not in names:
+                names.append(h)
+        except OSError:
+            pass
+        # connect() on UDP only picks a route; no packet is sent.
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.connect(("8.8.8.8", 53))
+            lan = probe.getsockname()[0]
+            if lan and lan not in addresses:
+                addresses.append(lan)
+        except OSError:
+            pass
+        finally:
+            probe.close()
+        return names, addresses
+
+    @staticmethod
+    def _certificate_covers(cert_path, addresses):
+        import datetime as _dt
+        try:
+            with open(cert_path, 'rb') as fh:
+                raw = fh.read()
+        except OSError:
+            return False
+        try:
+            from cryptography import x509
+        except ImportError:
+            return True   # can't inspect; don't force a re-accept every start
+        try:
+            c = x509.load_pem_x509_certificate(raw)
+        except Exception:
+            return False
+        na = getattr(c, 'not_valid_after_utc', None)
+        if na is None:
+            na = c.not_valid_after.replace(tzinfo=_dt.timezone.utc)
+        if na < _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=7):
+            return False
+        try:
+            san = c.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            present = {str(v) for v in san.get_values_for_type(x509.IPAddress)}
+        except Exception:
+            return False
+        return all(a in present for a in addresses)
+
+    @classmethod
+    def _write_certificate(cls, cert, key, names, addresses):
+        import datetime as _dt, ipaddress, shutil, subprocess
+        days = cls.DASHBOARD_CERT_DAYS
+        try:
+            from cryptography import x509
+            from cryptography.x509.oid import NameOID
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import rsa
+        except ImportError:
+            binary = shutil.which('openssl')
+            if binary is None:
+                raise RuntimeError("Neither the cryptography package nor openssl is "
+                                   "available; set BOT_DASHBOARD_CERT/BOT_DASHBOARD_KEY.")
+            san = ",".join([f"DNS:{n}" for n in names] + [f"IP:{a}" for a in addresses])
+            r = subprocess.run([binary, 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                                '-keyout', key, '-out', cert, '-days', str(days),
+                                '-subj', '/CN=localhost/O=Security Certificate',
+                                '-addext', 'subjectAltName=' + san],
+                               capture_output=True)
+            if r.returncode != 0:
+                raise RuntimeError("openssl could not write a certificate: "
+                                   + r.stderr.decode('utf-8', 'replace').strip())
+        else:
+            k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost'),
+                              x509.NameAttribute(NameOID.ORGANIZATION_NAME, 'Security Certificate')])
+            alt = [x509.DNSName(n) for n in names]
+            for a in addresses:
+                try: alt.append(x509.IPAddress(ipaddress.ip_address(a)))
+                except ValueError: pass
+            now = _dt.datetime.now(_dt.timezone.utc)
+            c = (x509.CertificateBuilder().subject_name(subj).issuer_name(subj)
+                 .public_key(k.public_key()).serial_number(x509.random_serial_number())
+                 .not_valid_before(now - _dt.timedelta(minutes=5))
+                 .not_valid_after(now + _dt.timedelta(days=days))
+                 .add_extension(x509.SubjectAlternativeName(alt), critical=False)
+                 .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                 .sign(k, hashes.SHA256()))
+            with open(key, 'wb') as fh:
+                fh.write(k.private_bytes(serialization.Encoding.PEM,
+                         serialization.PrivateFormat.TraditionalOpenSSL,
+                         serialization.NoEncryption()))
+            with open(cert, 'wb') as fh:
+                fh.write(c.public_bytes(serialization.Encoding.PEM))
+        try: os.chmod(key, 0o600)
+        except Exception: pass
+
+    @staticmethod
+    def _certificate_fingerprint(cert_path):
+        import hashlib, ssl
+        try:
+            with open(cert_path, 'rb') as fh:
+                der = ssl.PEM_cert_to_DER_cert(fh.read().decode('ascii'))
+        except Exception:
+            return None
+        d = hashlib.sha256(der).hexdigest().upper()
+        return ":".join(d[i:i + 2] for i in range(0, len(d), 2))
+
+    @classmethod
+    def _ssl_context(cls):
+        import ssl
         here = os.path.dirname(os.path.abspath(__file__))
-        cert = os.environ.get('BOT_DASHBOARD_CERT', '').strip() or os.path.join(here, 'dashboard_cert.pem')
-        key  = os.environ.get('BOT_DASHBOARD_KEY', '').strip()  or os.path.join(here, 'dashboard_key.pem')
-        if not (os.path.exists(cert) and os.path.exists(key)):
-            print("[dashboard] creating self-signed HTTPS certificate ...")
-            try:
-                from cryptography import x509
-                from cryptography.x509.oid import NameOID
-                from cryptography.hazmat.primitives import hashes, serialization
-                from cryptography.hazmat.primitives.asymmetric import rsa
-                import datetime as _dt
-                k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-                name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'trading-bot-dashboard')])
-                now = _dt.datetime.now(_dt.timezone.utc)
-                c = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
-                     .public_key(k.public_key()).serial_number(x509.random_serial_number())
-                     .not_valid_before(now - _dt.timedelta(days=1))
-                     .not_valid_after(now + _dt.timedelta(days=3650))
-                     .sign(k, hashes.SHA256()))
-                with open(key, 'wb') as fh:
-                    fh.write(k.private_bytes(serialization.Encoding.PEM,
-                             serialization.PrivateFormat.TraditionalOpenSSL,
-                             serialization.NoEncryption()))
-                with open(cert, 'wb') as fh:
-                    fh.write(c.public_bytes(serialization.Encoding.PEM))
-            except ImportError:
-                subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-                                '-keyout', key, '-out', cert, '-days', '3650',
-                                '-subj', '/CN=trading-bot-dashboard'],
-                               check=True, capture_output=True)
-            try: os.chmod(key, 0o600)
-            except Exception: pass
+        env_cert = os.environ.get('BOT_DASHBOARD_CERT', '').strip()
+        env_key = os.environ.get('BOT_DASHBOARD_KEY', '').strip()
+        cert = env_cert or os.path.join(here, 'dashboard_cert.pem')
+        key = env_key or os.path.join(here, 'dashboard_key.pem')
+        names, addresses = cls._local_hostnames()
+        cls._lan_addresses = addresses
+        if not (env_cert and env_key):
+            force = os.environ.get('BOT_DASHBOARD_REGENERATE_CERT', '').strip().lower() in ('1', 'true', 'yes')
+            have = os.path.exists(cert) and os.path.exists(key)
+            if force or not have or not cls._certificate_covers(cert, addresses):
+                print("[dashboard] creating self-signed HTTPS certificate for "
+                      + ", ".join(names + addresses) + " ...")
+                cls._write_certificate(cert, key, names, addresses)
+                print("[dashboard] new certificate: accept the browser warning once "
+                      "for each port (8765 page and 8764 websocket).")
+        fp = cls._certificate_fingerprint(cert)
+        if fp:
+            print(f"[dashboard] certificate SHA-256 fingerprint: {fp}")
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2   # 1.0/1.1 are broken
         ctx.load_cert_chain(cert, key)
         return ctx
 
