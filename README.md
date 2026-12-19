@@ -149,8 +149,10 @@ Put these in `~/.bashrc` so they survive a reboot. **Start on paper.** Switch th
 | `BOT_DASHBOARD_HOST` | `0.0.0.0` | Dashboard bind address (set `127.0.0.1` for localhost only) |
 | `BOT_DASHBOARD_USER` / `BOT_DASHBOARD_PASS` | *(asked at startup)* | Dashboard website login; if unset, the bot asks once at first start and saves it as a salted scrypt hash in `dashboard_login.json` (run with `--reset-dashboard-login` to change) |
 | `BOT_DASHBOARD_PORT` | `8765` | Dashboard HTTPS port (page, live data and commands) |
-| `BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY` | *(self-signed)* | Use your own certificate (e.g. Let's Encrypt) instead of the self-signed one |
-| `BOT_DASHBOARD_REGENERATE_CERT` | *(unset)* | Set to `1` to make a fresh self-signed certificate at startup |
+| `BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY` | *(auto)* | Use a specific certificate file and key instead of the automatic ones |
+| `BOT_DASHBOARD_LETSENCRYPT` | `1` | Set to `0` to turn off the automatic Let's Encrypt setup at startup |
+| `BOT_DASHBOARD_PUBLIC_ADDRESS` | *(detected public IP)* | Domain or IP to put on the Let's Encrypt certificate |
+| `BOT_DASHBOARD_REGENERATE_CERT` | *(unset)* | Set to `1` to make a fresh private-CA certificate at startup |
 | `NYSE_FLOOR_DISABLED` | *(unset)* | Set to `1` to keep the NYSE Trading Floor from starting |
 | `NYSE_FLOOR_NO_NATIVE` | *(unset)* | Set to `1` to skip the C++23 engine and use the numpy math |
 | `_NO_COLOR` | *(unset)* | Set to `1` to strip ANSI color from terminal output |
@@ -184,8 +186,13 @@ Everything goes through **one encrypted HTTPS port, 8765** — the same setup as
 | `POST /api/cmd` | Dashboard buttons and commands (pause, resume, sell all, settings, trading floor) |
 
 - **Login:** every address above needs your dashboard username and password, and they only travel over the encrypted connection.
-- **Certificate:** self-signed, kept next to the script as `dashboard_cert.pem` / `dashboard_key.pem`. It names `localhost`, the computer's name, `127.0.0.1` and your LAN IP, lasts 397 days, and renews itself a week before it expires or when your LAN IP changes. Accept the browser warning once; the startup output shows its SHA-256 fingerprint so you can check it.
-- **Firewall:** only port 8765 needs to be open.
+- **Certificate:** chosen automatically at startup, in this order:
+  1. `BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY`, if set.
+  2. **Let's Encrypt** (`~/.billionaire_robot_cert.pem`) — trusted by every browser, no warning, no device setup. Set up automatically on first run; see [Removing the browser warning](#removing-the-browser-not-private--steal-your-information-warning).
+  3. **Private CA** fallback (`dashboard_cert.pem`, signed by `dashboard_ca.pem`) — install the CA once per device from `https://SERVER_IP:8765/setup` and the warning goes away.
+
+  The website login is required in every case. Only `/setup` and `/ca.crt` open without it.
+- **Firewall:** port 8765 for the dashboard. Port 80 must also be forwarded from the internet while Let's Encrypt issues or renews the certificate.
 
 ```
 Browser ──HTTPS──▶ :8765 (TLS)   page · /api/state · /api/cmd
