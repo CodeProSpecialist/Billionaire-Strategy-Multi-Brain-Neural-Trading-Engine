@@ -49,7 +49,7 @@ Beside it runs a second desk, the **NYSE Trading Floor**: once a minute a Moment
 | **Hold time** | Minutes, not days — most winners are 5-minute moves; a runner is allowed up to an hour while RSI stays elevated |
 | **Overnight** | Anything green by a penny is sold before the bell; losers may carry up to two trading days |
 | **Data** | Alpaca IEX daily bars (fast path), yfinance for intraday 1m/5m and fallback |
-| **Dashboard** | WebSocket on `127.0.0.1:8765`, 1 Hz, 28 live tiles |
+| **Dashboard** | WebSocket on `0.0.0.0:8765` (all interfaces), 1 Hz, 28 live tiles |
 
 ---
 
@@ -146,7 +146,7 @@ Put these in `~/.bashrc` so they survive a reboot. **Start on paper.** Switch th
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `BOT_DASHBOARD_HOST` | `127.0.0.1` | Dashboard WebSocket bind address |
+| `BOT_DASHBOARD_HOST` | `0.0.0.0` | Dashboard WebSocket bind address (set `127.0.0.1` for localhost only) |
 | `BOT_DASHBOARD_PORT` | `8765` | Dashboard WebSocket port |
 | `BOT_DASHBOARD_TOKEN` | *(none)* | Shared secret; the dashboard must pass `?token=` to connect |
 | `NYSE_FLOOR_DISABLED` | *(unset)* | Set to `1` to keep the NYSE Trading Floor from starting |

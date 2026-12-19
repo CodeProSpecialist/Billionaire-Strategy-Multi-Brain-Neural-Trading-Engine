@@ -9988,10 +9988,9 @@ def decision_log_snapshot(n=50):
 # ═══ P3.17: Optional token auth for the WS dashboard ═══════════════════
 # If BOT_DASHBOARD_TOKEN is set in the environment, every WS connection
 # must present ?token=<value> in the URL query string. Any mismatch closes
-# the connection immediately. When unset (default), no auth is enforced —
-# safe for the standard localhost binding, since only local processes can
-# reach 127.0.0.1:8765. Set BOT_DASHBOARD_TOKEN in your shell before
-# exposing the dashboard on 0.0.0.0 or via a reverse proxy.
+# the connection immediately. When unset (default), no auth is enforced.
+# The dashboard binds to 0.0.0.0:8765 by default (reachable on your LAN),
+# so set BOT_DASHBOARD_TOKEN in your shell if the network is not trusted.
 _DASHBOARD_TOKEN = os.environ.get('BOT_DASHBOARD_TOKEN', '').strip() or None
 if _DASHBOARD_TOKEN:
     logging.info("[dashboard] token auth ENABLED "
