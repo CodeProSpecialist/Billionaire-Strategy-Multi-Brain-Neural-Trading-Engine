@@ -178,8 +178,9 @@ def _session_only(bars):
 
 # ============================================================= the floor
 class NYSETradingFloor:
-    def __init__(self, broker, symbols_fn, blocked_fn=None, state_path=STATE_PATH, clock=time.time):
+    def __init__(self, broker, symbols_fn, blocked_fn=None, state_path=STATE_PATH, clock=time.time, kelly_fn=None):
         self.broker, self.symbols_fn, self.blocked_fn = broker, symbols_fn, blocked_fn or (lambda s: False)
+        self.kelly_fn = kelly_fn          # symbol -> Kelly fraction of equity, None/0 when no edge or history
         self.state_path, self.now = Path(state_path), clock
         self.lines = deque(maxlen=120)
         self.lock = threading.RLock()
@@ -189,6 +190,7 @@ class NYSETradingFloor:
         self.market_open = None
         st = self._load_state()
         self.buying = bool(st.get("buying", False))
+        self.kelly = bool(st.get("kelly", False))
         try:
             self.dollars = min(max(float(st.get("dollars", FLOOR_DOLLARS)), MIN_DOLLARS), MAX_DOLLARS)
         except (TypeError, ValueError):
@@ -208,7 +210,7 @@ class NYSETradingFloor:
     def _save_state(self):
         try:
             tmp = self.state_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"buying": self.buying, "dollars": self.dollars, "open": self.open}))
+            tmp.write_text(json.dumps({"buying": self.buying, "dollars": self.dollars, "kelly": self.kelly, "open": self.open}))
             os.replace(tmp, self.state_path)
         except OSError as exc:
             LOG.warning("floor state not saved: %s", exc)
@@ -237,9 +239,36 @@ class NYSETradingFloor:
         self.say("Floor Chair", f"Buy order amount set to ${v:,.2f} per order from the dashboard.")
         return v
 
+    def set_kelly(self, on):
+        with self.lock:
+            self.kelly = bool(on)
+            self._save_state()
+        self.say("Floor Chair", "Kelly sizing ON: each buy is sized from that stock's own trade record (one-third Kelly, "
+                 "capped per position); stocks without enough history use the dollar box." if on else
+                 f"Kelly sizing OFF: every buy uses the dollar box (${self.dollars:,.2f}).")
+        return self.kelly
+
+    def order_size(self, sym, equity):
+        """(dollars, note) for one buy: Kelly fraction of equity when the switch is ON and the
+        stock has an edge on record, otherwise the dashboard dollar box."""
+        if not self.kelly:
+            return self.dollars, f"dollar box ${self.dollars:,.2f}"
+        kf = None
+        if self.kelly_fn is not None:
+            try:
+                kf = self.kelly_fn(sym)
+            except Exception as exc:
+                LOG.debug("kelly %s: %s", sym, exc)
+        if kf is None:
+            return self.dollars, f"Kelly: not enough {sym} trade history yet, using dollar box ${self.dollars:,.2f}"
+        if kf <= 0:
+            return self.dollars, f"Kelly: no edge on record for {sym}, using dollar box ${self.dollars:,.2f}"
+        d = round(min(max(kf * equity, MIN_DOLLARS), MAX_DOLLARS), 2)
+        return d, f"Kelly {kf:.2%} of ${equity:,.0f} equity = ${d:,.2f}"
+
     def snapshot(self):
         with self.lock:
-            return {"enabled": self.buying, "lines": list(self.lines), "open": dict(self.open),
+            return {"enabled": self.buying, "kelly": self.kelly, "lines": list(self.lines), "open": dict(self.open),
                     "day_pnl": round(self.day_pnl, 2), "engine": ml.native().why,
                     "models": {n: (b is not None and bool(b.meta.get("useful"))) for n, b in self.brains.items()},
                     "settings": {"dollars": self.dollars, "take_profit_pct": TAKE_PROFIT * 100,
@@ -354,15 +383,15 @@ class NYSETradingFloor:
         n_yes = sum(votes.values())
         if not (votes["Order Book Brain"] and model_ok and n_yes > len(votes) / 2):
             return self.say("Floor Chair", f"Best is {sym} with {n_yes}/{len(votes)} votes. WAIT for a stronger setup.")
-        ok, reason = self.risk_check(sym)
+        ok, reason, size = self.risk_check(sym)
         self.say("Risk Manager", reason)
         if not ok:
             return self.say("Floor Chair", f"{sym} has the votes but risk says no. WAIT.")
         if not self.buying:
             return self.say("Floor Chair", f"{sym} gets a BUY vote, but floor buying is switched OFF on the dashboard.")
-        self.say("Floor Chair", f"BUY {sym}: {n_yes}/{len(votes)} brains agree. Sending ${self.dollars:,.2f} order.")
+        self.say("Floor Chair", f"BUY {sym}: {n_yes}/{len(votes)} brains agree. Sending ${size[0]:,.2f} order ({size[1]}).")
         try:
-            done, line = self.broker.buy_notional(sym, self.dollars)
+            done, line = self.broker.buy_notional(sym, size[0])
         except Exception as exc:
             done, line = False, str(exc)[:200]
         if done:
@@ -378,7 +407,12 @@ class NYSETradingFloor:
         try:
             acct, held = self.broker.account(), self.broker.positions()
         except Exception as exc:
-            return False, f"Could not read the account ({type(exc).__name__})."
+            return False, f"Could not read the account ({type(exc).__name__}).", None
+        size = self.order_size(sym, acct["equity"])
+        ok, why = self._risk(sym, acct, held, size[0])
+        return ok, why, size
+
+    def _risk(self, sym, acct, held, dollars):
         if acct["blocked"]:
             return False, "Alpaca says trading is blocked on this account."
         if self.day_pnl <= -MAX_DAILY_LOSS:
@@ -391,8 +425,8 @@ class NYSETradingFloor:
             return False, (f"Pattern-day-trader guard: {acct['daytrade_count']} day trades in 5 days with equity "
                            f"${acct['equity']:,.0f} (< $25,000). A same-day exit would be a 4th.")
         room = min(acct["cash"], acct["buying_power"]) - CASH_RESERVE
-        if room < self.dollars:
-            return False, f"Cash ${acct['cash']:,.2f} leaves no room above the ${CASH_RESERVE:.0f} reserve."
+        if room < dollars:
+            return False, f"Cash ${acct['cash']:,.2f} leaves no room for ${dollars:,.2f} above the ${CASH_RESERVE:.0f} reserve."
         return True, (f"Approved: cash ${acct['cash']:,.2f}, floor positions {len(self.open)}/{MAX_OPEN}, "
                       f"today ${self.day_pnl:+.2f}.")
 

@@ -25204,6 +25204,14 @@ class DashboardWSEngine:
             except Exception as e:
                 logging.error('[nyse floor] toggle failed: %s', e)
 
+        # ---- NYSE Trading Floor Kelly sizing switch ----
+        elif cmd == 'nyse_floor_kelly':
+            try:
+                if NYSE_FLOOR is not None:
+                    NYSE_FLOOR.set_kelly(bool(msg.get('enabled')))
+            except Exception as e:
+                logging.error('[nyse floor] kelly toggle failed: %s', e)
+
         # ---- NYSE Trading Floor dollar amount per buy order ----
         elif cmd == 'nyse_floor_dollars':
             try:
@@ -30453,7 +30461,13 @@ def start_nyse_trading_floor():
             return False
 
     broker = _nyse_floor.AlpacaBroker(api, alpaca_data_client, to_alpaca=to_alpaca)
-    NYSE_FLOOR = _nyse_floor.NYSETradingFloor(broker, _symbols, blocked_fn=_blocked).start()
+    def _kelly(sym):
+        # Same one-third Kelly (capped at KELLY_MAX_FRACTION) the main strategy uses,
+        # from that stock's closed-trade record.
+        return PERSYMBOL.kelly_fraction(to_yf(sym))
+
+    NYSE_FLOOR = _nyse_floor.NYSETradingFloor(broker, _symbols, blocked_fn=_blocked,
+                                              kelly_fn=_kelly).start()
     print(f"[Startup] NYSE Trading Floor running (buying {'ON' if NYSE_FLOOR.buying else 'OFF'})", flush=True)
     return NYSE_FLOOR
 

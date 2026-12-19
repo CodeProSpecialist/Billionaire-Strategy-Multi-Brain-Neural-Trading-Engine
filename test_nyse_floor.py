@@ -214,3 +214,20 @@ def test_order_amount_box_saves_and_validates(tmp_path):
     g.buying = True
     g.round()
     assert b.orders == [("AAPL", 25.5)]
+
+
+@pytest.mark.parametrize("kf,expect", [(0.04, 1200.0), (None, 10.0), (0.0, 10.0)])
+def test_kelly_switch_sizes_orders(tmp_path, kf, expect):
+    b = FakeBroker(make_bars())
+    b.acct.update(cash=5000.0, buying_power=5000.0)
+    f = floor(tmp_path, b)
+    f.kelly_fn = lambda s: kf
+    f.set_dollars(10)
+    f.round()
+    assert b.orders[-1][1] == 10.0          # switch OFF: dollar box
+    b.held.clear(); f.open.clear()
+    f.set_kelly(True)
+    f.round()
+    assert b.orders[-1][1] == pytest.approx(expect)   # 4% of $30,000 equity, or the box
+    g = nf.NYSETradingFloor(b, lambda: [], state_path=tmp_path / "s.json")
+    assert g.kelly is True and g.snapshot()["kelly"] is True

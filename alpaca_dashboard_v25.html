@@ -780,6 +780,8 @@ td.right, th.right { text-align: right; }
 .nyf-slider:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
 .nyf-switch input:checked+.nyf-slider{background:#3f8f5a}
 .nyf-switch input:checked+.nyf-slider:before{transform:translateX(22px)}
+.nyf-sm:before{width:16px!important;height:16px!important}
+.nyf-switch input:checked+.nyf-slider.nyf-sm:before{transform:translateX(18px)}
 .nyf-switch input:disabled+.nyf-slider{opacity:.5;cursor:default}
 #nyfStatus{font-weight:700;letter-spacing:.04em;font-size:12px}
 #nyfFeed{max-height:420px;overflow-y:auto;padding:0 14px 12px;display:flex;flex-direction:column;gap:6px}
@@ -805,6 +807,9 @@ td.right, th.right { text-align: right; }
         style="width:90px" title="Dollar amount of each floor buy order (fractional shares). $1 minimum.">
       <button class="btn btn-sm" id="nyfDollarsSave" style="background:var(--bg3);color:var(--fg);border:1px solid var(--border);padding:4px 10px;font-size:11px;cursor:pointer;border-radius:4px">Save</button>
       <span id="nyfDollarsMsg" style="color:var(--fg3);min-width:60px"></span>
+      <label class="nyf-switch" style="width:40px;height:22px" title="On: size each buy from that stock's own trade record (one-third Kelly, capped at 5% of equity). Stocks without 10+ closed trades, or with no edge, use the dollar amount box.">
+        <input type="checkbox" id="nyfKelly" disabled><span class="nyf-slider nyf-sm"></span></label>
+      <span id="nyfKellyStatus" style="font-weight:700;font-size:11px;letter-spacing:.04em">KELLY OFF</span>
     </span>
   </div>
   <div id="nyfFeed"></div>
@@ -3669,7 +3674,7 @@ function renderDecisions(list) {
 
 
 // ═══ NYSE Trading Floor Dialogue ═══
-let __nyfKey = '', __nyfSaving = false, __nyfDollarsDirty = false;
+let __nyfKey = '', __nyfSaving = false, __nyfDollarsDirty = false, __nyfKellySaving = false;
 function renderNyseFloor(f) {
   const tg = document.getElementById('nyfToggle'), st = document.getElementById('nyfStatus');
   if (!tg) return;
@@ -3678,10 +3683,16 @@ function renderNyseFloor(f) {
     tg.checked = on === true; tg.disabled = on == null;
     st.textContent = on == null ? (f && f.error ? 'Unavailable — ' + f.error : 'Unavailable') : (on ? 'BUYING ON' : 'BUYING OFF');
   }
+  const kt = document.getElementById('nyfKelly');
+  if (kt && !__nyfKellySaving) {
+    const k = f ? f.kelly : null;
+    kt.checked = k === true; kt.disabled = k == null;
+    document.getElementById('nyfKellyStatus').textContent = k ? 'KELLY ON' : 'KELLY OFF';
+  }
   if (f && f.settings) {
     const c = f.settings;
     document.getElementById('nyfSub').textContent = 'Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains discuss the next ' +
-      'stock buy every minute. When they agree the floor buys $' + Number(c.dollars).toFixed(2) + ', and the Exit Desk sells for profit (momentum fade, +' +
+      'stock buy every minute. When they agree the floor buys ' + (f.kelly ? 'a Kelly-sized amount ($' + Number(c.dollars).toFixed(2) + ' without trade history)' : '$' + Number(c.dollars).toFixed(2)) + ', and the Exit Desk sells for profit (momentum fade, +' +
       Number(c.take_profit_pct).toFixed(1) + '% take profit, -' + Number(c.stop_loss_pct).toFixed(1) + '% stop, ' + c.time_cut_min + ' min cut).';
     const box$ = document.getElementById('nyfDollars');
     if (box$ && document.activeElement !== box$ && !__nyfDollarsDirty) box$.value = Number(c.dollars).toFixed(2);
@@ -3710,6 +3721,13 @@ function renderNyseFloor(f) {
 document.addEventListener('DOMContentLoaded', () => {
   const tg = document.getElementById('nyfToggle');
   if (!tg) return;
+  const kt = document.getElementById('nyfKelly');
+  kt.addEventListener('change', () => {
+    __nyfKellySaving = true;
+    document.getElementById('nyfKellyStatus').textContent = 'Saving…';
+    send({type: 'nyse_floor_kelly', enabled: kt.checked});
+    setTimeout(() => { __nyfKellySaving = false; }, 2500);
+  });
   const d = document.getElementById('nyfDollars'), msg = document.getElementById('nyfDollarsMsg');
   d.addEventListener('input', () => { __nyfDollarsDirty = true; msg.textContent = ''; });
   document.getElementById('nyfDollarsSave').addEventListener('click', () => {

@@ -466,7 +466,7 @@ regular session a room of brains discusses the next stock buy on the dashboard's
 | **scikit-learn Brain** | histogram gradient boosting trained on the same history |
 | **Risk Manager** | market hours (no buys the first 5 or last 20 minutes), pattern-day-trader guard, $25 cash reserve, max 3 floor positions, $50 daily loss limit, thin markets (wide spread or < 20 prints in 3 min), blacklist |
 | **Floor Chair** | buys only when the Order Book Brain agrees, a voting model brain agrees (or Momentum when no model can vote), and a majority agree |
-| **Execution / Exit Desk** | fractional market buy for the amount in the tile's **Buy order $ per order** box ($1 default, $1–$10,000, saved across restarts); sells on +0.6% take profit, −0.6% stop, momentum fade (peaked ≥ +0.25% then gave back 0.20%), or a 15-minute time cut |
+| **Execution / Exit Desk** | fractional market buy for the amount in the tile's **Buy order $ per order** box ($1 default, $1–$10,000, saved across restarts), or, with the tile's **Kelly** switch ON, one-third Kelly of equity from that stock's own trade record (capped at 5%; the box amount when it has under 10 closed trades or no edge); sells on +0.6% take profit, −0.6% stop, momentum fade (peaked ≥ +0.25% then gave back 0.20%), or a 15-minute time cut |
 
 The models learn from the same features they score live: 22 candle features on
 1-minute bars plus the same 22 on rolling 5-minute bars, labelled 1 when price hits
