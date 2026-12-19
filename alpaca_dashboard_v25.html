@@ -1246,6 +1246,14 @@ td.right, th.right { text-align: right; }
           and is never sent to the server.
         </div>
 
+        <div class="inp-row">
+          <label>Kelly position sizing</label>
+          <label class="tgl" title="On: once a symbol has 10+ closed trades (with at least one win and one loss), size its buys at one-third Kelly of equity, capped at 5% per position. Off (or not enough history): the ATR risk-per-trade sizing.">
+            <input type="checkbox" id="sKellySizing"
+              onchange="markDirty('use_kelly_sizing', this.checked)">
+            <span class="track"></span>
+          </label>
+        </div>
         <div class="section-div"><h3>📘 Regime Playbook</h3></div>
         <div class="inp-row">
           <label>Use 1-year playbook</label>
@@ -3365,6 +3373,7 @@ function renderSettings(s) {
   setChk('sScreenerEnabled', s.screener_enabled, 'screener_enabled');
   setChk('sPlaybookEnabled', s.playbook_enabled, 'playbook_enabled');
   setChk('sCloseSellAll', s.close_sweep_sell_all, 'close_sweep_sell_all');
+  setChk('sKellySizing', s.use_kelly_sizing, 'use_kelly_sizing');
   setChk('sMacdDipGate', s.use_macd_dip_gate, 'use_macd_dip_gate');
   setIf('sPbBearMult', s.playbook_bear_size_mult, 'playbook_bear_size_mult');
   const scrEl = document.getElementById('sScreenerStatus');
