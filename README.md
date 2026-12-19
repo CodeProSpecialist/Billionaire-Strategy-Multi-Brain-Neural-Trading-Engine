@@ -49,7 +49,7 @@ Beside it runs a second desk, the **NYSE Trading Floor**: once a minute a Moment
 | **Hold time** | Minutes, not days — most winners are 5-minute moves; a runner is allowed up to an hour while RSI stays elevated |
 | **Overnight** | Anything green by a penny is sold before the bell; losers may carry up to two trading days |
 | **Data** | Alpaca IEX daily bars (fast path), yfinance for intraday 1m/5m and fallback |
-| **Dashboard** | HTTPS page on `0.0.0.0:8765`, WebSocket on `0.0.0.0:8764` (all interfaces), 1 Hz, 28 live tiles |
+| **Dashboard** | One HTTPS port, `0.0.0.0:8765` (all interfaces): page + live data + commands, 1 Hz, 28 live tiles |
 
 ---
 
@@ -146,11 +146,11 @@ Put these in `~/.bashrc` so they survive a reboot. **Start on paper.** Switch th
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `BOT_DASHBOARD_HOST` | `0.0.0.0` | Dashboard WebSocket bind address (set `127.0.0.1` for localhost only) |
+| `BOT_DASHBOARD_HOST` | `0.0.0.0` | Dashboard bind address (set `127.0.0.1` for localhost only) |
 | `BOT_DASHBOARD_USER` / `BOT_DASHBOARD_PASS` | *(asked at startup)* | Dashboard website login; if unset, the bot asks once at first start and saves it as a salted scrypt hash in `dashboard_login.json` (run with `--reset-dashboard-login` to change) |
-| `BOT_DASHBOARD_PORT` | `8765` | Dashboard HTTPS page port |
-| `BOT_DASHBOARD_WS_PORT` | `8764` | Dashboard WebSocket port (plain unencrypted ws://; HTTPS page tunnels to it) |
-| `BOT_DASHBOARD_TOKEN` | *(none)* | Shared secret; the dashboard must pass `?token=` to connect |
+| `BOT_DASHBOARD_PORT` | `8765` | Dashboard HTTPS port (page, live data and commands) |
+| `BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY` | *(self-signed)* | Use your own certificate (e.g. Let's Encrypt) instead of the self-signed one |
+| `BOT_DASHBOARD_REGENERATE_CERT` | *(unset)* | Set to `1` to make a fresh self-signed certificate at startup |
 | `NYSE_FLOOR_DISABLED` | *(unset)* | Set to `1` to keep the NYSE Trading Floor from starting |
 | `NYSE_FLOOR_NO_NATIVE` | *(unset)* | Set to `1` to skip the C++23 engine and use the numpy math |
 | `_NO_COLOR` | *(unset)* | Set to `1` to strip ANSI color from terminal output |
@@ -164,48 +164,40 @@ conda activate base
 python3 billionaire_strategy_buy_lowest_price_stock_market_robot_v25.py
 ```
 
-Then open the dashboard — it is a plain file, no web server needed:
-
-```bash
-xdg-open alpaca_dashboard_v25.html
-```
-
-If the dashboard is on another machine, or you changed the port:
+Then open the dashboard in a browser. The startup output prints the exact address, including your LAN IP:
 
 ```
-https://SERVER_IP:8765/         # bot serves the page over HTTPS; unencrypted ws:// websocket on 8764 is tunneled through 8765 — remote access
-alpaca_dashboard_v25.html?ws=ws://192.168.1.40:8764
-alpaca_dashboard_v25.html?wsPort=8764&token=YOUR_TOKEN
+https://localhost:8765/         # on the same computer
+https://SERVER_IP:8765/         # from a phone or another computer on your network
 ```
 
 **First run takes a while.** The brains pretrain before the first trade: Brain B (risk) and Brain D (portfolio) on 20,000 synthetic snapshots each, then the timing brain's head on real historical sequences, then Brain F (bullish picker). On CPU this is tens of minutes. It happens once — the models are cached on disk and reloaded after that. The NYSE Trading Floor also trains its XGBoost, TensorFlow and scikit-learn brains on the first start (about 30 days of 1-minute bars); until they finish, only its Momentum and Order Book brains vote.
 
-### How the dashboard connection works (ports 8765 and 8764)
+### How the dashboard connection works (port 8765)
 
-| Port | What it is | Encrypted? |
-|---|---|---|
-| **8765** | HTTPS dashboard page (self-signed certificate) | Yes (TLS) |
-| **8764** | The dashboard WebSocket server | **No** — plain `ws://` |
+Everything goes through **one encrypted HTTPS port, 8765** — the same setup as the Kalshi ZEC robot's dashboard:
 
-- **In a browser:** open `https://SERVER_IP:8765/`. Browsers refuse a plain `ws://` connection from an `https://` page, so the page opens its websocket back to port **8765**. The robot relays every message on that connection to the unencrypted websocket at `ws://127.0.0.1:8764`. The browser traffic rides inside 8765's encrypted connection, while the websocket server itself stays unencrypted.
-- **Other programs on your network** can connect straight to `ws://SERVER_IP:8764` (add `?token=YOUR_TOKEN` if you set one).
-- **You only accept the certificate once**, on 8765. Port 8764 has no certificate.
-- **Port 8764 is the websocket, and it does not reveal your password.** Your username and password only go to the encrypted HTTPS page on 8765. The websocket on 8764 just streams the live dashboard data: indicators, signals, prices and bot status.
-- **Login / token** is checked on 8764, so it covers both routes.
-- **Firewall:** for browser access only 8765 needs to be open. Open 8764 too only if other machines connect to the websocket directly.
+| Address | What it does |
+|---|---|
+| `https://SERVER_IP:8765/` | The dashboard page |
+| `GET /api/state` | Live dashboard data; the page asks for it once a second |
+| `POST /api/cmd` | Dashboard buttons and commands (pause, resume, sell all, settings, trading floor) |
+
+- **Login:** every address above needs your dashboard username and password, and they only travel over the encrypted connection.
+- **Certificate:** self-signed, kept next to the script as `dashboard_cert.pem` / `dashboard_key.pem`. It names `localhost`, the computer's name, `127.0.0.1` and your LAN IP, lasts 397 days, and renews itself a week before it expires or when your LAN IP changes. Accept the browser warning once; the startup output shows its SHA-256 fingerprint so you can check it.
+- **Firewall:** only port 8765 needs to be open.
 
 ```
-Browser ──HTTPS / wss──▶ :8765 (TLS) ──relay──▶ ws://127.0.0.1:8764 (unencrypted websocket)
-Program on LAN ─────────── ws:// ─────────────▶ :8764
+Browser ──HTTPS──▶ :8765 (TLS)   page · /api/state · /api/cmd
 ```
 
-> ⚠️ Ports in use? Change the page port with `BOT_DASHBOARD_PORT` (default 8765) and the websocket port with `BOT_DASHBOARD_WS_PORT` (default 8764).
+> ⚠️ Port in use? Change it with `BOT_DASHBOARD_PORT` (default 8765).
 
 ---
 
 ## 🖥️ The dashboard, tile by tile
 
-27 tiles, all driven by one 1 Hz WebSocket snapshot. Every number you see below is computed server-side in the bot and pushed to the browser — nothing is calculated in the page except the drawing.
+27 tiles, all driven by one 1 Hz `/api/state` snapshot. Every number you see below is computed server-side in the bot and pushed to the browser — nothing is calculated in the page except the drawing.
 
 ### Owned Positions Summary
 
@@ -664,7 +656,7 @@ The constants live near the top of the `.py` file; the dashboard-editable ones a
 
 ## 🔧 Troubleshooting
 
-**Dashboard shows "disconnected"** — the bot is not running, or it is not listening where the page is looking. Check the terminal for the dashboard startup line, then try `alpaca_dashboard_v25.html?ws=ws://127.0.0.1:8764`. If you set `BOT_DASHBOARD_TOKEN`, the page needs `&token=` too (code 4401 means the token is wrong or missing).
+**Dashboard shows "disconnected"** — the bot is not running, or the dashboard did not start. Check the terminal for the `[dashboard] open https://…:8765/` line and open that exact address. "login required" means the browser lost your login — reload the page and sign in again.
 
 **`ImportError: libta_lib.so.0`** — the C library is not installed or `ldconfig` was not run. Redo step 1.
 
