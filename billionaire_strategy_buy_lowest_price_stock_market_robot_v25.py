@@ -24971,23 +24971,23 @@ class DashboardWSEngine:
         self._thread = None
         self._clients = set()
         self._ws_mod = None
+        self._cmd_lock = threading.Lock()     # commands from parallel HTTP threads
+        self._state_lock = threading.Lock()
+        self._state_cache = (0.0, b'')
 
     # ---- lifecycle ------------------------------------------------------
     def start(self):
-        try:
-            import websockets
-        except ImportError:
-            logging.warning("[dashboard] `websockets` not installed — dashboard disabled.")
-            print("[dashboard] websockets package not installed — dashboard disabled.")
-            return
-        self._ws_mod = websockets
+        # Same setup as the Kalshi ZEC robot (zec_dashboard_server.py): ONE
+        # HTTPS port. The page polls GET /api/state and sends commands with
+        # POST /api/cmd on that same port — no separate websocket server, no
+        # second port, no second certificate to accept.
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name='DashboardWSEngine')
         self._thread.start()
-        msg = f"[dashboard] starting: page https://{self.host}:{self.port}  websocket wss://{self.host}:{DASHBOARD_SOCKET_PORT}"
+        msg = f"[dashboard] starting: https://{self.host}:{self.port}  (page + /api/state + /api/cmd)"
         print(msg); logging.info(msg.lstrip())
 
     def stop(self):
@@ -25022,36 +25022,17 @@ class DashboardWSEngine:
         # Port 8764 (DASHBOARD_SOCKET_PORT): the ONLY websocket (wss://, TLS).
         # Port 8765 (self.port): the ONLY web page (https://), no websocket.
         ssl_ctx = self._ssl_context()
-        ws_server = await self._ws_mod.serve(
-            self._client_handler, self.host, DASHBOARD_SOCKET_PORT,
-            ping_interval=20, ping_timeout=20,
-            max_size=self._MAX_MSG_BYTES,
-            ssl=ssl_ctx,
-            process_request=self._cert_accept_page,
-        )
-        server = None
         self._start_https_page_server(ssl_ctx)
         for _a in [a for a in getattr(self, '_lan_addresses', []) if ':' not in a] or ['<server-ip>']:
-            print(f"[dashboard] open https://{_a}:{self.port}/ in a browser "
-                  f"(websocket wss://{_a}:{DASHBOARD_SOCKET_PORT})")
-        logging.info(f"[dashboard] page https://{self.host}:{self.port}  "
-                     f"websocket wss://{self.host}:{DASHBOARD_SOCKET_PORT}")
+            print(f"[dashboard] open https://{_a}:{self.port}/ in a browser")
+        logging.info(f"[dashboard] https://{self.host}:{self.port}  (page, /api/state, /api/cmd)")
         try:
             while not self._stop.is_set():
-                try:
-                    await self._broadcast_once()
-                except Exception as e:
-                    logging.debug(f"[dashboard] broadcast tick: {e}")
-                await asyncio.sleep(DASHBOARD_BROADCAST_INTERVAL_SECS)
+                await asyncio.sleep(1.0)
         finally:
             h = getattr(self, '_httpd', None)
             if h is not None:
                 try: h.shutdown(); h.server_close()
-                except Exception: pass
-            for srv in (server, ws_server):
-                if srv is None: continue
-                srv.close()
-                try: await srv.wait_closed()
                 except Exception: pass
 
     # ---- HTTPS / WSS ----------------------------------------------------
@@ -25197,8 +25178,7 @@ class DashboardWSEngine:
                 print("[dashboard] creating self-signed HTTPS certificate for "
                       + ", ".join(names + addresses) + " ...")
                 cls._write_certificate(cert, key, names, addresses)
-                print("[dashboard] new certificate: accept the browser warning once "
-                      "for each port (8765 page and 8764 websocket).")
+                print("[dashboard] new certificate: accept the browser warning once.")
         fp = cls._certificate_fingerprint(cert)
         if fp:
             print(f"[dashboard] certificate SHA-256 fingerprint: {fp}")
@@ -25261,17 +25241,35 @@ class DashboardWSEngine:
                 if self.command != 'HEAD':
                     self.wfile.write(body)
             def do_HEAD(self): self.do_GET()
+            def _authed(self):
+                if _dash_basic_auth_ok(self.headers.get('Authorization', '')):
+                    return True
+                self._send(401, b'Login required', 'text/plain',
+                    [('WWW-Authenticate', 'Basic realm="Trading Bot Dashboard", charset="UTF-8"')])
+                return False
+            def do_POST(self):
+                import json
+                if self.path.split('?', 1)[0] != '/api/cmd':
+                    return self._send(404, b'not found', 'text/plain')
+                if not self._authed(): return
+                try:
+                    n = min(int(self.headers.get('Content-Length') or 0), owner._MAX_MSG_BYTES)
+                    msg = json.loads(self.rfile.read(n).decode('utf-8', 'replace') or '{}')
+                    if not isinstance(msg, dict): raise ValueError('not an object')
+                    with owner._cmd_lock:
+                        owner._handle_message(msg)
+                    res = {'ok': True}
+                except Exception as e:
+                    logging.warning(f"[dashboard] cmd error: {e}")
+                    res = {'ok': False, 'msg': 'server error'}
+                owner._state_cache = (0.0, b'')     # next poll shows the change
+                return self._send(200, json.dumps(res).encode(), 'application/json')
             def do_GET(self):
-                if not _dash_basic_auth_ok(self.headers.get('Authorization', '')):
-                    return self._send(401, b'Login required', 'text/plain',
-                        [('WWW-Authenticate', 'Basic realm="Trading Bot Dashboard", charset="UTF-8"')])
+                if not self._authed(): return
+                if self.path.split('?', 1)[0] == '/api/state':
+                    return self._send(200, owner._state_bytes(), 'application/json')
                 code, body = owner._page_bytes()
                 if code == 200:
-                    inject = ("<script>try{localStorage.setItem('dashToken',%r);"
-                              "window.DASH_WS_PORT=%d}catch(e){}</script>"
-                              % (_DASH_SESSION_TOKEN, DASHBOARD_SOCKET_PORT)).encode()
-                    i = body.lower().find(b'<head>')
-                    body = body[:i+6] + inject + body[i+6:] if i >= 0 else inject + body
                     return self._send(200, body, 'text/html; charset=utf-8')
                 return self._send(code, body, 'text/plain')
 
@@ -25299,6 +25297,23 @@ class DashboardWSEngine:
     # A normal browser GET (no WebSocket upgrade) gets alpaca_dashboard_v25.html,
     # so http://SERVER_IP:8765/ works remotely. The page then connects back to
     # ws://SERVER_IP:8765 by itself. Works with websockets legacy (<=13) and new (14+) APIs.
+    # ---- /api/state ----------------------------------------------------
+    # One snapshot shared by every poller for up to 1 s, so two open tabs
+    # don't double the work of _build_state().
+    def _state_bytes(self):
+        import json
+        with self._state_lock:
+            ts, data = self._state_cache
+            if data and time.time() - ts < 1.0:
+                return data
+            try:
+                data = json.dumps(self._build_state(), default=str).encode()
+            except Exception as e:
+                logging.debug(f"[dashboard] state build failed: {e}")
+                data = data or b'{"type":"state"}'
+            self._state_cache = (time.time(), data)
+            return data
+
     @staticmethod
     def _page_bytes():
         p = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'alpaca_dashboard_v25.html')

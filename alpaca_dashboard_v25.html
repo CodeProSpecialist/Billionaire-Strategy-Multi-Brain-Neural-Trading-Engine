@@ -1364,69 +1364,17 @@ td.right, th.right { text-align: right; }
 
 <script>
 // ────────────────────────────────────────────────────────────────────────
-// WebSocket client (rewritten from scratch).
-//
-// URL resolution priority (first non-empty wins):
-//   1. ?ws=ws://host:port         explicit URL override
-//   2. ?proxy=1                    same-origin /ws (Caddy reverse-proxy)
-//   3. default                     wss://<hostname>:8764 (page is https on 8765)
-//
-// Token auth (server: BOT_DASHBOARD_TOKEN env):
-//   • URL query   → ?token=abc
-//   • localStorage → localStorage.setItem('dashToken','abc')
-//   • no token    → connect without ?token= (open server)
-//
-// Exposed globals: WS.connect() / WS.send(obj) / WS.status()
-// The rest of the page keeps calling send({type:...}) — kept as a shim.
+// Live data link — same setup as the Kalshi ZEC robot's dashboard:
+// everything rides on the ONE https port the page came from.
+//   • GET  /api/state  every second → render(state)
+//   • POST /api/cmd    {type:...}   → robot command
+// No websocket, no second port, no second certificate.
+// Exposed globals kept for the rest of the page: WS.connect() / WS.send(obj) / WS.status()
 // ────────────────────────────────────────────────────────────────────────
 const WS = (() => {
-  const RECONNECT_MS       = 3000;
-  const CONNECT_TIMEOUT_MS = 8000;
+  const POLL_MS = 1000;
   const $ = (id) => document.getElementById(id);
-  const params = () => new URLSearchParams(window.location.search);
-
-  function token() {
-    const q = params().get('token');
-    if (q) return q;
-    try { return localStorage.getItem('dashToken') || ''; }
-    catch (e) { return ''; }
-  }
-
-  function url() {
-    const p = params();
-    const tok = token();
-    const qs  = tok ? `?token=${encodeURIComponent(tok)}` : '';
-    const override = p.get('ws');
-    if (override) return override + (override.includes('?') ? '' : qs);
-    const port = p.get('wsPort') || String(window.DASH_WS_PORT || 8764);
-    if (p.get('proxy') === '1' && location.host) {
-      const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      return `${scheme}//${location.host}/ws${qs}`;
-    }
-    // Web page is on https 8765; the websocket lives ONLY on port 8764.
-    const host   = location.hostname || '127.0.0.1';
-    if (location.protocol === 'https:') return `wss://${host}:${port}${qs}`;
-    return `ws://${host}:${port}${qs}`;
-  }
-
-  let sock = null, retryTimer = null, connectTimer = null, currentUrl = '';
-  let everOpened = false, failCount = 0;
-
-  // If the wss:// websocket on 8764 keeps failing before it ever opens, the
-  // browser most likely hasn't accepted the self-signed certificate for that
-  // port yet. Send the browser to https://host:8764/ once (per tab session);
-  // after the user accepts the warning, the bot sends it right back here.
-  function maybeFixCert() {
-    if (everOpened || location.protocol !== 'https:') return;
-    if (params().get('ws')) return;                      // manual override
-    let tried = false;
-    try { tried = sessionStorage.getItem('certFixTried') === '1'; } catch (e) {}
-    if (tried || failCount < 2) return;
-    try { sessionStorage.setItem('certFixTried', '1'); } catch (e) {}
-    const port = params().get('wsPort') || String(window.DASH_WS_PORT || 8764);
-    setStatus('accepting websocket certificate → opening port ' + port, false);
-    location.href = `https://${location.hostname}:${port}/`;
-  }
+  let connected = false, timer = null, started = false;
 
   function setStatus(text, live) {
     const t = $('conn-txt'); if (t) t.textContent = text;
@@ -1434,83 +1382,48 @@ const WS = (() => {
     if (d) d.classList[live ? 'add' : 'remove']('on');
   }
 
-  function scheduleRetry() {
-    if (retryTimer) clearTimeout(retryTimer);
-    retryTimer = setTimeout(connect, RECONNECT_MS);
+  async function poll() {
+    try {
+      const r = await fetch('/api/state', {credentials: 'same-origin', cache: 'no-store'});
+      if (r.status === 401) { connected = false; setStatus('login required — reload the page', false); }
+      else if (!r.ok) { connected = false; setStatus(`server error ${r.status} — retrying`, false); }
+      else {
+        const msg = await r.json();
+        if (!connected) setStatus(`connected → ${location.host}`, true);
+        connected = true;
+        if (msg && msg.type === 'state') { try { render(msg); } catch (e) { console.error(e); } }
+      }
+    } catch (e) {
+      if (connected) console.warn('[poll] lost connection', e);
+      connected = false; setStatus('disconnected — retrying', false);
+    }
+    timer = setTimeout(poll, POLL_MS);
   }
 
   function connect() {
-    if (retryTimer)   { clearTimeout(retryTimer);   retryTimer   = null; }
-    if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
-    if (sock) { try { sock.close(); } catch(e){} sock = null; }
-
-    currentUrl = url();
-    const shown = currentUrl.replace(/token=[^&]+/, 'token=***');
-    console.log('[ws] connecting →', currentUrl);
-    setStatus(`connecting → ${shown}`, false);
-
-    let s;
-    try { s = new WebSocket(currentUrl); }
-    catch (err) {
-      console.error('[ws] bad URL:', err);
-      setStatus(`bad WS URL: ${err.message}`, false);
-      scheduleRetry();
-      return;
-    }
-    sock = s;
-
-    connectTimer = setTimeout(() => {
-      if (s.readyState !== WebSocket.OPEN) {
-        console.warn('[ws] connect timeout');
-        try { s.close(); } catch(e){}
-      }
-    }, CONNECT_TIMEOUT_MS);
-
-    s.onopen = () => {
-      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
-      console.log('[ws] open');
-      everOpened = true; failCount = 0;
-      try { sessionStorage.removeItem('certFixTried'); } catch (e) {}
-      setStatus(`connected → ${shown}`, true);
-    };
-    s.onmessage = (ev) => {
-      let msg;
-      try { msg = JSON.parse(ev.data); }
-      catch (err) { console.error('[ws] bad frame', err); return; }
-      if (msg && msg.type === 'state') { try { render(msg); } catch(e){ console.error(e); } }
-    };
-    s.onerror = (e) => console.error('[ws] error', e);
-    s.onclose = (ev) => {
-      if (connectTimer) { clearTimeout(connectTimer); connectTimer = null; }
-      const code = ev && ev.code;
-      console.log('[ws] closed', code, ev && ev.reason);
-      if (code === 4401) {
-        setStatus(`unauthorized (bad/missing token) → ${shown}`, false);
-      } else {
-        setStatus(`disconnected (code ${code}) — retrying → ${shown}`, false);
-      }
-      sock = null;
-      if (!everOpened && code !== 4401) { failCount++; maybeFixCert(); }
-      scheduleRetry();
-    };
+    if (started) return;
+    started = true;
+    setStatus(`connecting → ${location.host}`, false);
+    poll();
   }
 
   function send(obj) {
-    if (!sock || sock.readyState !== WebSocket.OPEN) {
-      alert('Not connected to bot');
-      return false;
-    }
-    try { sock.send(JSON.stringify(obj)); return true; }
-    catch (err) { console.error('[ws] send failed', err); return false; }
+    fetch('/api/cmd', {method: 'POST', credentials: 'same-origin', cache: 'no-store',
+                       headers: {'Content-Type': 'application/json'},
+                       body: JSON.stringify(obj)})
+      .then(r => r.ok ? r.json() : {ok: false, msg: 'HTTP ' + r.status})
+      .then(res => {
+        if (!res.ok) { alert('Command failed: ' + (res.msg || 'unknown error')); return; }
+        if (timer) { clearTimeout(timer); timer = null; }   // show the result right away
+        poll();
+      })
+      .catch(() => alert('Not connected to bot'));
+    return true;
   }
 
-  function status() {
-    return { url: currentUrl,
-             readyState: sock ? sock.readyState : -1,
-             connected: !!(sock && sock.readyState === WebSocket.OPEN) };
-  }
+  function status() { return {url: location.origin + '/api/state', connected}; }
 
-  return { connect, send, status };
+  return {connect, send, status};
 })();
 
 // Back-compat shims for the rest of the page:
