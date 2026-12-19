@@ -188,8 +188,8 @@ Everything goes through **one encrypted HTTPS port, 8765** — the same setup as
 - **Login:** every address above needs your dashboard username and password, and they only travel over the encrypted connection.
 - **Certificate:** chosen automatically at startup, in this order:
   1. `BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY`, if set.
-  2. **Let's Encrypt** (`~/.billionaire_robot_cert.pem`) — trusted by every browser, no warning, no device setup. Set up automatically on first run; see [Removing the browser warning](#removing-the-browser-not-private--steal-your-information-warning).
-  3. **Private CA** fallback (`dashboard_cert.pem`, signed by `dashboard_ca.pem`) — install the CA once per device from `https://SERVER_IP:8765/setup` and the warning goes away.
+  2. **Let's Encrypt** (`~/.billionaire_robot_cert.pem`) — trusted by every browser with no device setup. Set up automatically on first run; see [Trusted HTTPS for the dashboard](#trusted-https-for-the-dashboard).
+  3. **Private CA** fallback (`dashboard_cert.pem`, signed by `dashboard_ca.pem`) — install the CA once per device from `https://SERVER_IP:8765/setup` and browsers show the padlock.
 
   The website login is required in every case. Only `/setup` and `/ca.crt` open without it.
 - **Firewall:** port 8765 for the dashboard. Port 80 must also be forwarded from the internet while Let's Encrypt issues or renews the certificate.
@@ -712,11 +712,11 @@ Powered by the open-source giants: **alpaca-trade-api**, **alpaca-py**, **NumPy*
 ### *Your capital. Your robot.*
 ### **Let it hunt.**
 
-## Removing the browser "not private / steal your information" warning
+## Trusted HTTPS for the dashboard
 
 The dashboard signs its HTTPS certificate with its own private certificate
 authority (`dashboard_ca.pem`, made once, valid 10 years). Install that CA one
-time on each phone/computer and Safari, Chrome and Firefox show a normal padlock.
+time on each phone/computer and Safari, Chrome and Firefox show the padlock.
 
 1. Start the robot, then open `https://<robot-ip>:8765/setup` (no login needed).
 2. Check the CA fingerprint matches the one printed in the terminal.
@@ -729,7 +729,7 @@ stays trusted. Keep `dashboard_ca_key.pem` private — it is in `.gitignore`.
 A real certificate (Let's Encrypt, `tailscale cert`) can still be used via
 `BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY`.
 
-### Best option: free Let's Encrypt certificate (no device setup)
+### Free Let's Encrypt certificate (no device setup)
 
 On the machine that runs the robot, with port 80 forwarded to it from the internet:
 
