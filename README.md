@@ -1,8 +1,10 @@
 # 🤖 Billionaire Strategy Multi-Brain Neural Trading Engine — Version 25
 
-> **A single-file Python day-trading robot for Alpaca, with a frozen-foundation neural timing brain, a fleet of specialist brains that must agree before capital moves, and a real-time operations dashboard.**
+> **A Python day-trading robot for Alpaca, with a frozen-foundation neural timing brain, a fleet of specialist brains that must agree before capital moves, a real-time operations dashboard, and an NYSE Trading Floor where XGBoost, TensorFlow and scikit-learn brains debate every buy on a C++23 analysis engine.**
 
 Every buy order has to survive a committee. A timing brain scores it, a day-trade brain checks the chart, a risk sentinel checks the book, a correlation guard checks the sector, a manager brain casts the deciding vote — and a pre-trade backtest replays the robot's own entry and exit rules on that symbol's recent history before a dollar is committed.
+
+Beside it runs a second desk, the **NYSE Trading Floor**: once a minute a Momentum Brain, an Order Book Brain and three machine-learning brains (XGBoost, TensorFlow, scikit-learn) argue out loud about the next stock buy on the dashboard, a Risk Manager can veto it, and an Exit Desk sells it for profit.
 
 ![Dashboard overview](docs/images/00-dashboard-overview.png)
 
@@ -22,6 +24,8 @@ Every buy order has to survive a committee. A timing brain scores it, a day-trad
   - [Primary Deployment One Hour Buy Window](#primary-deployment-one-hour-buy-window)
   - [Override-day BRK.B deployment sleeve](#override-day-brkb-deployment-sleeve)
   - [The override is hidden by default](#the-override-is-hidden-by-default)
+- [NYSE Trading Floor Dialogue](#%EF%B8%8F-nyse-trading-floor-dialogue-xgboost--tensorflow--scikit-learn--c23)
+- [Position sizing: Kelly, ATR and the $5 cash reserve](#-position-sizing-kelly-atr-and-the-5-cash-reserve)
 - [The features that actually move the needle](#-the-features-that-actually-move-the-needle)
 - [Configuration reference](#-configuration-reference)
 - [Troubleshooting](#-troubleshooting)
@@ -40,10 +44,12 @@ Every buy order has to survive a committee. A timing brain scores it, a day-trad
 | **Entry signal** | `dip_20d` — price ≥1% off its 3-hour high and turning up on the current bar, in a name with positive 20-day momentum |
 | **Regimes that trade** | Bull and sideways only, using the **identical** rule. Bear and panic buy nothing |
 | **Exit signal** | Playbook 2% stop / 3% target, plus the chandelier ATR trail, profit-monitor giveback, round-trip rescue, hard stop and the 3:45pm sweep — none of them gated by the buy window |
+| **Sizing** | One-third Kelly from each stock's own trade record (dashboard switch, on by default), ATR risk sizing otherwise; **every buy is capped to available cash / buying power minus a $5 reserve** |
+| **NYSE Trading Floor** | Second desk: Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains vote each minute; dollar-box or Kelly sizing; exits on +0.6% / −0.6% / momentum fade / 15 min. **Buying starts OFF** |
 | **Hold time** | Minutes, not days — most winners are 5-minute moves; a runner is allowed up to an hour while RSI stays elevated |
 | **Overnight** | Anything green by a penny is sold before the bell; losers may carry up to two trading days |
 | **Data** | Alpaca IEX daily bars (fast path), yfinance for intraday 1m/5m and fallback |
-| **Dashboard** | WebSocket on `127.0.0.1:8765`, 1 Hz, 27 live tiles |
+| **Dashboard** | WebSocket on `127.0.0.1:8765`, 1 Hz, 28 live tiles |
 
 ---
 
@@ -55,6 +61,7 @@ Every buy order has to survive a committee. A timing brain scores it, a day-trad
 | Python | Anaconda Python 3 (`base` environment), Python 3.14.6 |
 | RAM | 16 GB recommended (TensorFlow pretraining is the peak) |
 | Disk | 20 GB free for models, caches, and the SQLite trade database |
+| C++ compiler | GCC 13+ for C++23 (`build-essential` on Ubuntu 26.04 ships a new enough GCC). Optional: without it the NYSE floor uses identical numpy math |
 | GPU | Optional — NVIDIA CUDA is auto-detected and the TensorFlow variant is swapped to match |
 | Account | Alpaca API key + secret (start with paper) |
 
@@ -118,10 +125,12 @@ conda activate base
 pip install --upgrade pip
 pip install alpaca-trade-api alpaca-py pytz numpy TA-Lib yfinance SQLAlchemy \
             ratelimit pandas-market-calendars pandas schedule websockets requests \
-            tensorflow backtrader
+            tensorflow xgboost scikit-learn backtrader
 ```
 
 The robot also carries a **dependency bootstrap** at the top of the file: on startup it runs `pip list --format=freeze`, compares against its required set, and silently installs anything missing. The manual install above just saves you the first-run wait.
+
+The NYSE Trading Floor's C++23 engine compiles itself on startup (`build_cpp.sh`, a few seconds, rebuilt only when the source or compiler changes). To build it by hand: `./build_cpp.sh`.
 
 ### 5. API keys
 
@@ -140,6 +149,8 @@ Put these in `~/.bashrc` so they survive a reboot. **Start on paper.** Switch th
 | `BOT_DASHBOARD_HOST` | `127.0.0.1` | Dashboard WebSocket bind address |
 | `BOT_DASHBOARD_PORT` | `8765` | Dashboard WebSocket port |
 | `BOT_DASHBOARD_TOKEN` | *(none)* | Shared secret; the dashboard must pass `?token=` to connect |
+| `NYSE_FLOOR_DISABLED` | *(unset)* | Set to `1` to keep the NYSE Trading Floor from starting |
+| `NYSE_FLOOR_NO_NATIVE` | *(unset)* | Set to `1` to skip the C++23 engine and use the numpy math |
 | `_NO_COLOR` | *(unset)* | Set to `1` to strip ANSI color from terminal output |
 
 ---
@@ -164,7 +175,7 @@ alpaca_dashboard_v25.html?ws=ws://192.168.1.40:8765
 alpaca_dashboard_v25.html?wsPort=8765&token=YOUR_TOKEN
 ```
 
-**First run takes a while.** The brains pretrain before the first trade: Brain B (risk) and Brain D (portfolio) on 20,000 synthetic snapshots each, then the timing brain's head on real historical sequences, then Brain F (bullish picker). On CPU this is tens of minutes. It happens once — the models are cached on disk and reloaded after that.
+**First run takes a while.** The brains pretrain before the first trade: Brain B (risk) and Brain D (portfolio) on 20,000 synthetic snapshots each, then the timing brain's head on real historical sequences, then Brain F (bullish picker). On CPU this is tens of minutes. It happens once — the models are cached on disk and reloaded after that. The NYSE Trading Floor also trains its XGBoost, TensorFlow and scikit-learn brains on the first start (about 30 days of 1-minute bars); until they finish, only its Momentum and Order Book brains vote.
 
 > ⚠️ The dashboard listens on port **8765**. If another program on the host already uses that port, set `BOT_DASHBOARD_PORT` to something else.
 
@@ -453,41 +464,67 @@ Pause new entries, resume, sell everything at market, or emergency stop (pause p
 
 ## 🏛️ NYSE Trading Floor Dialogue (XGBoost · TensorFlow · scikit-learn · C++23)
 
-A second buying desk that runs beside the main strategy. Every minute during the
-regular session a room of brains discusses the next stock buy on the dashboard's
-**NYSE Trading Floor Dialogue** tile:
+![NYSE Trading Floor Dialogue](docs/images/30-nyse-trading-floor.png)
+
+<sub>*Rendered from the real tile with sample dialogue.*</sub>
+
+A second buying desk that runs beside the main strategy. Every minute during the regular session a room of brains discusses the next stock buy, out loud, on the dashboard's **NYSE Trading Floor Dialogue** tile. It scans the robot's buy list 12 names at a time, rotating each round.
 
 | Brain | What it looks at |
 |---|---|
 | **Momentum Brain** | RSI 45–70, MACD histogram rising two bars, Chandelier Exit long, price above EMA20 |
-| **Order Book Brain** | share of size on the bid in the live IEX quote (≥55%) and share of buying in the last 3 minutes of prints by the tick rule (≥55%) |
+| **Order Book Brain** | share of size on the bid in the live IEX quote (≥ 55%) and share of buying in the last 3 minutes of prints by the tick rule (≥ 55%) |
 | **XGBoost Brain** | gradient-boosted trees trained on 1-minute history |
 | **TensorFlow Brain** | neural network trained on the same history |
 | **scikit-learn Brain** | histogram gradient boosting trained on the same history |
-| **Risk Manager** | market hours (no buys the first 5 or last 20 minutes), pattern-day-trader guard, every order size (dollar box or Kelly) trimmed to available cash / buying power minus a $5 reserve, max 3 floor positions, $50 daily loss limit, thin markets (wide spread or < 20 prints in 3 min), blacklist |
-| **Floor Chair** | buys only when the Order Book Brain agrees, a voting model brain agrees (or Momentum when no model can vote), and a majority agree |
-| **Execution / Exit Desk** | fractional market buy for the amount in the tile's **Buy order $ per order** box ($1 default, $1–$10,000, saved across restarts), or, with the tile's **Kelly** switch ON, one-third Kelly of equity from that stock's own trade record (capped at 5%; the box amount when it has under 10 closed trades or no edge); sells on +0.6% take profit, −0.6% stop, momentum fade (peaked ≥ +0.25% then gave back 0.20%), or a 15-minute time cut |
+| **Risk Manager** | no buys the first 5 or last 20 minutes of the session; pattern-day-trader guard (accounts under $25,000 with 3 day trades); max 3 floor positions; $50 daily loss limit; thin markets (spread > 0.30% or < 20 prints in 3 minutes); blacklist; already-held stocks; and the cash cap below |
+| **Floor Chair** | buys only when the Order Book Brain agrees, a voting model brain agrees (or Momentum when no model can vote), and a majority of voting brains agree |
+| **Execution Desk** | fractional market buy |
+| **Exit Desk** | sells on +0.6% take profit, −0.6% stop, momentum fade (peaked ≥ +0.25% then gave back 0.20%), or a 15-minute time cut. Keeps managing open floor positions even with buying OFF |
 
-The models learn from the same features they score live: 22 candle features on
-1-minute bars plus the same 22 on rolling 5-minute bars, labelled 1 when price hits
-+0.6% within 15 minutes before touching −0.6%. Each model is tested on the newest 20%
-of history it never saw; a model that does not beat the base rate is shown as
-*advisory only* and does not vote. Training runs automatically on first start and
-every weekday at 4:20 PM ET (`python3 train_stock_models.py` runs it by hand).
+### Controls on the tile
 
-Feature and order-flow math runs in a **C++23** engine (`cpp/stock_engine.cpp`),
-compiled automatically by `build_cpp.sh` (GCC 13+); without a compiler the numpy
-reference in `stock_ml.py` gives identical numbers.
+| Control | What it does |
+|---|---|
+| **BUYING ON / OFF** | Lets the floor place orders. **Starts OFF.** |
+| **Buy order $ per order** + **Save** | Dollar amount of each floor buy. **$1 default**, $1–$10,000 |
+| **KELLY ON / OFF** | ON: each buy is one-third Kelly of equity from that stock's own closed-trade record, capped at 5% per position. Stocks with fewer than 10 closed trades, or no edge on record, use the dollar box. **Starts OFF** |
 
-**Buying starts OFF.** Flip the switch on the tile to let the floor place orders; the
-setting survives restarts (`nyse_floor_state.json`). The Exit Desk keeps managing open
-floor positions either way. Settings via environment: `NYSE_FLOOR_DOLLARS` (starting amount before the box is saved),
-`NYSE_FLOOR_MAX_OPEN`, `NYSE_FLOOR_MAX_DAILY_LOSS`, `NYSE_FLOOR_CASH_RESERVE`,
-`NYSE_FLOOR_TAKE_PROFIT_PCT`, `NYSE_FLOOR_STOP_LOSS_PCT`, `NYSE_FLOOR_TIME_CUT_MIN`,
-`NYSE_FLOOR_SCAN`; `NYSE_FLOOR_DISABLED=1` turns the floor off entirely.
+Every order size, from the box or from Kelly, is trimmed to available cash / buying power minus the $5 reserve, and the dialogue shows the arithmetic. All three controls are saved in `nyse_floor_state.json` and survive restarts. The header badge shows open floor positions and today's floor P/L.
 
-Files: `nyse_floor.py`, `stock_ml.py`, `train_stock_models.py`, `cpp/stock_engine.cpp`,
-`build_cpp.sh`, tests in `test_nyse_floor.py` (`python3 -m pytest -q test_nyse_floor.py`).
+### How the models learn
+
+The models train on the same features they score live: 22 candle features on 1-minute bars plus the same 22 on rolling 5-minute bars. Each minute is labelled 1 when price reaches +0.6% within 15 minutes before touching −0.6%. Training uses the oldest 80% of time and tests on the newest 20%, which the model never saw. A model that does not beat the base rate there is shown as *advisory only* and does not vote. Training runs on the first start and every weekday at 4:20 PM ET; `python3 train_stock_models.py` (options `--days`, `--symbols`) runs it by hand. Models are saved in `nyse_models/`.
+
+The feature and order-flow math runs in a **C++23** engine (`cpp/stock_engine.cpp`), compiled automatically by `build_cpp.sh`. The numpy reference in `stock_ml.py` gives identical numbers (tested to 1e-9) and takes over when there is no compiler.
+
+### Floor settings (environment variables)
+
+| Variable | Default | What it does |
+|---|---|---|
+| `NYSE_FLOOR_DOLLARS` | `1` | Starting buy amount until the dashboard box is saved |
+| `NYSE_FLOOR_MAX_OPEN` | `3` | Floor positions open at once |
+| `NYSE_FLOOR_MAX_DAILY_LOSS` | `50` | Floor stops buying for the day after this loss ($) |
+| `NYSE_FLOOR_CASH_RESERVE` | `5` | Cash kept back from every floor buy ($) |
+| `NYSE_FLOOR_TAKE_PROFIT_PCT` | `0.6` | Take profit (%) |
+| `NYSE_FLOOR_STOP_LOSS_PCT` | `0.6` | Stop loss (%) |
+| `NYSE_FLOOR_FADE_ARM_PCT` / `NYSE_FLOOR_FADE_GIVEBACK_PCT` | `0.25` / `0.20` | Momentum-fade exit (%) |
+| `NYSE_FLOOR_TIME_CUT_MIN` | `15` | Time cut (minutes) |
+| `NYSE_FLOOR_SCAN` | `12` | Symbols scored per round |
+
+Files: `nyse_floor.py` (floor, brains, Alpaca adapter), `stock_ml.py` (features, labels, model loading), `train_stock_models.py`, `cpp/stock_engine.cpp`, `build_cpp.sh`, tests in `test_nyse_floor.py` (`python3 -m pytest -q test_nyse_floor.py`, no Alpaca account needed).
+
+---
+
+## 📐 Position sizing: Kelly, ATR and the $5 cash reserve
+
+**Main strategy.** With **Kelly position sizing** ON (Settings tile, on by default, saved across restarts), a stock with 10+ closed trades — at least one win and one loss — is sized at one-third of classic Kelly × equity, capped at 5% of equity. Stocks without that history, or with a non-positive Kelly, use ATR risk sizing. Turn the switch OFF to use ATR sizing for everything.
+
+**NYSE Trading Floor.** Its own **KELLY** switch on the floor tile (off by default) uses the same Kelly math; otherwise the **Buy order $ per order** box.
+
+**The cash cap applies to all of them.** After the size is worked out, every buy — Kelly, ATR, the floor, and orders placed from the Brain Room — is trimmed to the smaller of available cash and buying power, minus a **$5 reserve** (`CASH_BUFFER`). The order is shrunk to fit rather than skipped; it is skipped only when less than $1 is left above the reserve. Using the smaller of cash and buying power means no buy reaches into margin, even with `ACCOUNT_MODE = 'margin'`.
+
+---
 
 ## 💡 The features that actually move the needle
 
@@ -592,6 +629,12 @@ The constants live near the top of the `.py` file; the dashboard-editable ones a
 | `CONSEC_LOSS_COOLDOWN` | `5` | Losses in a row before a 30-minute cooldown |
 | `DAILY_PROFIT_LOCK_PCT` | `0.03` | Lock the day after +3% on session-start equity |
 | `PERSYMBOL_MUTE_WINRATE` | `0.30` | Mute threshold once a symbol has 5+ trades |
+| `USE_KELLY_SIZING` | `True` | Kelly position sizing (dashboard: Settings → **Kelly position sizing**) |
+| `KELLY_SCALE` | `1/3` | Fraction of classic Kelly used |
+| `KELLY_MIN_TRADES` | `10` | Closed trades in a stock before Kelly sizes it |
+| `KELLY_MAX_FRACTION` | `0.05` | Kelly cap per position (share of equity) |
+| `CASH_BUFFER` | `5.00` | Reserve kept back from every buy; sizes are capped to cash / buying power minus this |
+| `ORDER_MIN_DOLLARS` | `1.00` | Per-order minimum (Settings tile) |
 
 ---
 
@@ -606,6 +649,14 @@ The constants live near the top of the `.py` file; the dashboard-editable ones a
 **TensorFlow reinstalls itself on startup** — expected. The bot detects whether an NVIDIA GPU is present and swaps between `tensorflow` and `tensorflow-cpu` before the first import, then restarts itself once with a guard against loops.
 
 **It barely trades** — read the Decision Log tile. Usually it is the early-morning gate, the backtest veto, or the Trade Governor cooldown, and the log names which one.
+
+**NYSE Trading Floor tile says "Unavailable"** — the floor did not start. The terminal logs `[nyse floor] could not start:` with the reason; `NYSE_FLOOR_DISABLED=1` also turns it off.
+
+**A floor model brain says "advisory only"** — it did not beat the base rate on the newest 20% of history, so it does not vote. That is the safeguard working; it retrains every weekday after the close.
+
+**`C++23 build failed; using numpy`** — no compiler, or one older than GCC 13. The floor still works with identical numpy math. Install `build-essential` and restart to use the native engine.
+
+**The floor votes BUY but nothing happens** — check the tile's BUYING switch, then the Risk Manager's line just above: it names the cash, day-trade, position or loss limit that stopped it.
 
 **Port already in use** — something else on the host is on 8765. Set `BOT_DASHBOARD_PORT` to a free port and pass the matching `?wsPort=` to the dashboard page.
 
