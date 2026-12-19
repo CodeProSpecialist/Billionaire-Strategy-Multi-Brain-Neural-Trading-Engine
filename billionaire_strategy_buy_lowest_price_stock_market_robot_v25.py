@@ -9998,21 +9998,54 @@ _DASHBOARD_TOKEN = os.environ.get('BOT_DASHBOARD_TOKEN', '').strip() or None
 # random per-run session token that the WebSocket then requires.
 import secrets as _dash_secrets
 _DASH_USER = None
-_DASH_PASS = None
-_DASH_SESSION_TOKEN = _dash_secrets.token_urlsafe(32)
+_DASH_HASH = None          # {'salt': hex, 'hash': hex, 'n':, 'r':, 'p':}
+_DASH_GOOD_HEADERS = set() # sha256 of Authorization headers already verified
+_DASH_LOGIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dashboard_login.json')
+
+def _dash_hash_password(password, salt=None, n=2**15, r=8, p=1):
+    """scrypt (memory-hard, salted) password hash. The password itself is never stored."""
+    import hashlib
+    salt = salt or os.urandom(16)
+    h = hashlib.scrypt(password.encode('utf-8'), salt=salt, n=n, r=r, p=p,
+                       maxmem=128 * 1024 * 1024, dklen=32)
+    return {'salt': salt.hex(), 'hash': h.hex(), 'n': n, 'r': r, 'p': p}
+
+def _dash_check_password(password, rec):
+    import hmac
+    try:
+        got = _dash_hash_password(password, bytes.fromhex(rec['salt']),
+                                  int(rec['n']), int(rec['r']), int(rec['p']))
+        return hmac.compare_digest(got['hash'], rec['hash'])
+    except Exception:
+        return False
 
 def _prompt_dashboard_login():
-    """Ask for the dashboard website username/password. Returns True if set."""
-    global _DASH_USER, _DASH_PASS
-    import getpass, sys
+    """Load the saved dashboard login, or ask for one and save it hashed.
+    Re-ask by deleting dashboard_login.json, setting BOT_DASHBOARD_RESET_LOGIN=1,
+    or starting the bot with --reset-dashboard-login."""
+    global _DASH_USER, _DASH_HASH
+    import getpass, sys, json
     u = os.environ.get('BOT_DASHBOARD_USER', '').strip()
     p = os.environ.get('BOT_DASHBOARD_PASS', '')
     if u and p:
-        _DASH_USER, _DASH_PASS = u, p
+        _DASH_USER, _DASH_HASH = u, _dash_hash_password(p)
         print(f"[dashboard] website login set from environment (user: {u})")
         return True
+    reset = ('--reset-dashboard-login' in sys.argv
+             or os.environ.get('BOT_DASHBOARD_RESET_LOGIN', '').strip() in ('1', 'true', 'yes'))
+    if not reset and os.path.exists(_DASH_LOGIN_FILE):
+        try:
+            with open(_DASH_LOGIN_FILE) as fh:
+                rec = json.load(fh)
+            _DASH_USER = rec['user']
+            _DASH_HASH = {k: rec[k] for k in ('salt', 'hash', 'n', 'r', 'p')}
+            print(f"[dashboard] using saved website login (user: {_DASH_USER}) "
+                  f"— run with --reset-dashboard-login to change it")
+            return True
+        except Exception as e:
+            print(f"[dashboard] could not read {_DASH_LOGIN_FILE} ({e}) — asking again")
     if not sys.stdin or not sys.stdin.isatty():
-        print("[dashboard] no terminal to ask for a login and BOT_DASHBOARD_USER/"
+        print("[dashboard] no saved login, no terminal to ask, and BOT_DASHBOARD_USER/"
               "BOT_DASHBOARD_PASS not set — dashboard website DISABLED.")
         return False
     print("\n=== Dashboard website login (password protected) ===")
@@ -10026,23 +10059,38 @@ def _prompt_dashboard_login():
         if getpass.getpass("Confirm password: ") != p1:
             print("  Passwords did not match, try again."); continue
         break
-    _DASH_USER, _DASH_PASS = u, p1
-    print(f"[dashboard] website login set (user: {u})\n")
+    _DASH_USER, _DASH_HASH = u, _dash_hash_password(p1)
+    try:
+        fd = os.open(_DASH_LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as fh:
+            json.dump({'user': u, **_DASH_HASH, 'algo': 'scrypt'}, fh, indent=2)
+        try: os.chmod(_DASH_LOGIN_FILE, 0o600)
+        except Exception: pass
+        print(f"[dashboard] login saved as scrypt hash in {_DASH_LOGIN_FILE} "
+              f"— you won't be asked again after reboot\n")
+    except Exception as e:
+        print(f"[dashboard] login set for this run but could not be saved: {e}\n")
     return True
 
 def _dash_basic_auth_ok(header_value):
-    import base64, hmac
-    if not _DASH_USER:
+    import base64, hmac, hashlib
+    if not _DASH_USER or not _DASH_HASH:
         return False
+    hv = str(header_value or '')
+    key = hashlib.sha256(hv.encode()).hexdigest()
+    if key in _DASH_GOOD_HEADERS:          # skip slow scrypt on every page load
+        return True
     try:
-        scheme, _, b64 = str(header_value or '').partition(' ')
+        scheme, _, b64 = hv.partition(' ')
         if scheme.lower() != 'basic':
             return False
         u, _, p = base64.b64decode(b64.strip()).decode('utf-8').partition(':')
     except Exception:
         return False
-    return (hmac.compare_digest(u.encode(), _DASH_USER.encode())
-            & hmac.compare_digest(p.encode(), _DASH_PASS.encode()))
+    ok = hmac.compare_digest(u.encode(), _DASH_USER.encode()) & _dash_check_password(p, _DASH_HASH)
+    if ok:
+        _DASH_GOOD_HEADERS.add(key)
+    return ok
 
 if _DASHBOARD_TOKEN:
     logging.info("[dashboard] token auth ENABLED "
