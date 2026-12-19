@@ -231,3 +231,22 @@ def test_kelly_switch_sizes_orders(tmp_path, kf, expect):
     assert b.orders[-1][1] == pytest.approx(expect)   # 4% of $30,000 equity, or the box
     g = nf.NYSETradingFloor(b, lambda: [], state_path=tmp_path / "s.json")
     assert g.kelly is True and g.snapshot()["kelly"] is True
+
+
+@pytest.mark.parametrize("kelly,cash,bp,expect", [
+    (True, 400.0, 400.0, 395.0),      # Kelly wants $1,200 -> cash minus $5
+    (False, 30.0, 500.0, 25.0),       # dollar box $100 -> cash minus $5
+    (False, 900.0, 60.0, 55.0),       # buying power is the tighter limit
+    (False, 5.5, 5.5, None),          # under $1 left above the reserve: no buy
+])
+def test_cash_minus_reserve_caps_every_size(tmp_path, kelly, cash, bp, expect):
+    b = FakeBroker(make_bars())
+    b.acct.update(cash=cash, buying_power=bp)
+    f = floor(tmp_path, b)
+    f.kelly_fn = lambda s: 0.04
+    f.dollars, f.kelly = 100.0, kelly
+    f.round()
+    if expect is None:
+        assert not b.orders and "reserve" in text(f)
+    else:
+        assert b.orders[-1][1] == pytest.approx(expect) and "trimmed" in text(f)

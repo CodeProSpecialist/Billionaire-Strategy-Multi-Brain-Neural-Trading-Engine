@@ -4594,6 +4594,12 @@ try:
                     floor = max(1.00, float(globals().get(
                         'ORDER_MIN_DOLLARS', 1.00)))
                     n = round(max(float(notional or floor), floor), 2)
+                    # Never past available cash / buying power minus the $5 reserve.
+                    _capped, _room = cap_to_cash_reserve(n, symbol)
+                    n = math.floor(_capped * 100) / 100
+                    if n < floor:
+                        return {"ok": False, "error": f"only ${_room:.2f} available above "
+                                f"the ${CASH_BUFFER:.0f} cash reserve"}
                     # Push the live price into LEGACY_BRAINS.BUS so unified_buy_gate
                     # and the floor's brains score the same number the
                     # order engine sees.
@@ -11270,6 +11276,28 @@ MIN_ORDER_NOTIONAL = 1.00
 # Operator rule: always leave $5 of cash unspent. Subtracted before the
 # equal split, so the reserve is never divided into the orders.
 CASH_BUFFER = 5.00
+
+
+def cash_reserve_room(acct=None):
+    """Dollars a new buy may spend: the smaller of available cash and buying
+    power, minus the CASH_BUFFER ($5) reserve. Every buy size -- Kelly, ATR
+    risk sizing, the Brain Room bridge -- is capped to this, in margin and cash
+    mode alike, so the robot never spends into margin or the reserve."""
+    a = acct if acct is not None else api.get_account()
+    cash = float(getattr(a, 'cash', 0) or 0)
+    bp = float(getattr(a, 'buying_power', cash) or 0)
+    return max(0.0, min(cash, bp) - CASH_BUFFER)
+
+
+def cap_to_cash_reserve(notional, label=''):
+    """(capped notional, room). Shrinks an order to cash/buying power minus $5."""
+    room = cash_reserve_room()
+    n = float(notional)
+    if n > room:
+        print(f"{label + ': ' if label else ''}order ${n:,.2f} trimmed to ${room:,.2f} "
+              f"(available cash/buying power minus ${CASH_BUFFER:.0f} reserve).")
+        n = room
+    return n, room
 MAINTENANCE_MARGIN_FLOOR_PCT = 0.30  # abort new buys if equity/market_value dips below
 
 # ---------------- Hard stop-loss (review items #6/#7) ----------------
@@ -21688,10 +21716,14 @@ def _buy_stocks_body(symbols_to_buy_list, lock):
                 print(f"{yf_symbol}: notional ${notional:.2f} below ${MIN_ORDER_NOTIONAL:.2f} minimum. Skipping.")
                 continue
 
+            # Kelly and ATR sizes alike are capped to available cash / buying
+            # power minus the $5 reserve (shrink the order rather than skip it).
             with lock:
-                bp = float(api.get_account().buying_power)
-            if bp < notional + CASH_BUFFER:
-                print(f"{yf_symbol}: insufficient buying power (${bp:.2f} < ${notional + CASH_BUFFER:.2f}).")
+                notional, _room = cap_to_cash_reserve(notional, yf_symbol)
+            notional = round(math.floor(notional * 100) / 100, 2)
+            if notional < MIN_ORDER_NOTIONAL:
+                print(f"{yf_symbol}: only ${_room:.2f} available above the ${CASH_BUFFER:.0f} reserve "
+                      f"(< ${MIN_ORDER_NOTIONAL:.2f} minimum). Skipping.")
                 continue
 
             if not day_trades_allowed():

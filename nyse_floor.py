@@ -49,7 +49,7 @@ FLOOR_DOLLARS = _env("NYSE_FLOOR_DOLLARS", 1.0)         # default per buy; the d
 MIN_DOLLARS, MAX_DOLLARS = 1.0, 10000.0              # Alpaca fractional orders start at $1
 MAX_OPEN = _env("NYSE_FLOOR_MAX_OPEN", 3)
 MAX_DAILY_LOSS = _env("NYSE_FLOOR_MAX_DAILY_LOSS", 50.0)
-CASH_RESERVE = _env("NYSE_FLOOR_CASH_RESERVE", 25.0)
+CASH_RESERVE = _env("NYSE_FLOOR_CASH_RESERVE", 5.0)
 TAKE_PROFIT = _env("NYSE_FLOOR_TAKE_PROFIT_PCT", 0.6) / 100
 STOP_LOSS = _env("NYSE_FLOOR_STOP_LOSS_PCT", 0.6) / 100
 FADE_ARM = _env("NYSE_FLOOR_FADE_ARM_PCT", 0.25) / 100    # fade watch starts once up this much
@@ -409,6 +409,10 @@ class NYSETradingFloor:
         except Exception as exc:
             return False, f"Could not read the account ({type(exc).__name__}).", None
         size = self.order_size(sym, acct["equity"])
+        room = max(0.0, min(acct["cash"], acct["buying_power"]) - CASH_RESERVE)
+        if size[0] > room:   # Kelly or dollar box: never past cash/buying power minus the reserve
+            capped = int(room * 100) / 100
+            size = (capped, f"{size[1]}, trimmed to ${capped:,.2f} = cash/buying power minus ${CASH_RESERVE:.0f} reserve")
         ok, why = self._risk(sym, acct, held, size[0])
         return ok, why, size
 
@@ -424,9 +428,9 @@ class NYSETradingFloor:
         if acct["equity"] < 25000 and acct["daytrade_count"] >= 3:
             return False, (f"Pattern-day-trader guard: {acct['daytrade_count']} day trades in 5 days with equity "
                            f"${acct['equity']:,.0f} (< $25,000). A same-day exit would be a 4th.")
-        room = min(acct["cash"], acct["buying_power"]) - CASH_RESERVE
-        if room < dollars:
-            return False, f"Cash ${acct['cash']:,.2f} leaves no room for ${dollars:,.2f} above the ${CASH_RESERVE:.0f} reserve."
+        if dollars < MIN_DOLLARS:
+            return False, (f"Cash ${acct['cash']:,.2f} / buying power ${acct['buying_power']:,.2f} leaves under "
+                           f"${MIN_DOLLARS:.0f} above the ${CASH_RESERVE:.0f} reserve.")
         return True, (f"Approved: cash ${acct['cash']:,.2f}, floor positions {len(self.open)}/{MAX_OPEN}, "
                       f"today ${self.day_pnl:+.2f}.")
 
