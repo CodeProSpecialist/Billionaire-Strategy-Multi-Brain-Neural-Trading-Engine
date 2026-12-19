@@ -24970,8 +24970,9 @@ class DashboardWSEngine:
             ping_interval=20, ping_timeout=20,
             max_size=self._MAX_MSG_BYTES,
             process_request=self._http_page,
+            ssl=self._ssl_context(),
         )
-        print(f"[dashboard] open http://<server-ip>:{self.port}/ in a browser")
+        print(f"[dashboard] open https://<server-ip>:{self.port}/ in a browser")
         logging.info(f"[dashboard] listening on ws://{self.host}:{self.port}")
         try:
             while not self._stop.is_set():
@@ -24984,6 +24985,50 @@ class DashboardWSEngine:
             server.close()
             try: await server.wait_closed()
             except Exception: pass
+
+    # ---- HTTPS / WSS ----------------------------------------------------
+    # Uses BOT_DASHBOARD_CERT + BOT_DASHBOARD_KEY if set (e.g. a real
+    # Let's Encrypt cert). Otherwise creates a self-signed certificate once,
+    # saved next to the script as dashboard_cert.pem / dashboard_key.pem.
+    @staticmethod
+    def _ssl_context():
+        import ssl, subprocess
+        here = os.path.dirname(os.path.abspath(__file__))
+        cert = os.environ.get('BOT_DASHBOARD_CERT', '').strip() or os.path.join(here, 'dashboard_cert.pem')
+        key  = os.environ.get('BOT_DASHBOARD_KEY', '').strip()  or os.path.join(here, 'dashboard_key.pem')
+        if not (os.path.exists(cert) and os.path.exists(key)):
+            print("[dashboard] creating self-signed HTTPS certificate ...")
+            try:
+                from cryptography import x509
+                from cryptography.x509.oid import NameOID
+                from cryptography.hazmat.primitives import hashes, serialization
+                from cryptography.hazmat.primitives.asymmetric import rsa
+                import datetime as _dt
+                k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+                name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'trading-bot-dashboard')])
+                now = _dt.datetime.now(_dt.timezone.utc)
+                c = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                     .public_key(k.public_key()).serial_number(x509.random_serial_number())
+                     .not_valid_before(now - _dt.timedelta(days=1))
+                     .not_valid_after(now + _dt.timedelta(days=3650))
+                     .sign(k, hashes.SHA256()))
+                with open(key, 'wb') as fh:
+                    fh.write(k.private_bytes(serialization.Encoding.PEM,
+                             serialization.PrivateFormat.TraditionalOpenSSL,
+                             serialization.NoEncryption()))
+                with open(cert, 'wb') as fh:
+                    fh.write(c.public_bytes(serialization.Encoding.PEM))
+            except ImportError:
+                subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                                '-keyout', key, '-out', cert, '-days', '3650',
+                                '-subj', '/CN=trading-bot-dashboard'],
+                               check=True, capture_output=True)
+            try: os.chmod(key, 0o600)
+            except Exception: pass
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(cert, key)
+        return ctx
 
     # ---- plain-HTTP page on the same port ------------------------------
     # A normal browser GET (no WebSocket upgrade) gets alpaca_dashboard_v25.html,

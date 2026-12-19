@@ -148,6 +148,7 @@ Put these in `~/.bashrc` so they survive a reboot. **Start on paper.** Switch th
 |---|---|---|
 | `BOT_DASHBOARD_HOST` | `0.0.0.0` | Dashboard WebSocket bind address (set `127.0.0.1` for localhost only) |
 | `BOT_DASHBOARD_USER` / `BOT_DASHBOARD_PASS` | *(asked at startup)* | Dashboard website login; if unset, the bot asks for a username/password when it starts |
+| `BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY` | self-signed (auto) | HTTPS certificate + key; if unset a self-signed pair is created next to the script |
 | `BOT_DASHBOARD_PORT` | `8765` | Dashboard WebSocket port |
 | `BOT_DASHBOARD_TOKEN` | *(none)* | Shared secret; the dashboard must pass `?token=` to connect |
 | `NYSE_FLOOR_DISABLED` | *(unset)* | Set to `1` to keep the NYSE Trading Floor from starting |
@@ -172,7 +173,7 @@ xdg-open alpaca_dashboard_v25.html
 If the dashboard is on another machine, or you changed the port:
 
 ```
-http://SERVER_IP:8765/          # bot serves the page itself — remote access
+https://SERVER_IP:8765/         # bot serves the page itself over HTTPS — remote access
 alpaca_dashboard_v25.html?ws=ws://192.168.1.40:8765
 alpaca_dashboard_v25.html?wsPort=8765&token=YOUR_TOKEN
 ```
