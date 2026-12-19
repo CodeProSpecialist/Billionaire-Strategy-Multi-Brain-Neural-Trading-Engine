@@ -25273,6 +25273,8 @@ class DashboardWSEngine:
         # is used automatically (publicly trusted, no warning, no device setup).
         le_cert = os.path.expanduser('~/.billionaire_robot_cert.pem')
         le_key = os.path.expanduser('~/.billionaire_robot_key.pem')
+        if not (env_cert and env_key):
+            cls._auto_letsencrypt_if_needed(le_cert, le_key)
         if not (env_cert and env_key) and os.access(le_cert, os.R_OK) and os.access(le_key, os.R_OK):
             env_cert, env_key = le_cert, le_key
             print(f"[dashboard] using Let's Encrypt certificate {le_cert}")
@@ -25310,6 +25312,103 @@ class DashboardWSEngine:
         if env_cert and env_key:
             cls._start_cert_reload(ctx, cert, key)
         return ctx
+
+    # ---- automatic Let's Encrypt setup at startup ----------------------
+    # Runs setup_https_letsencrypt.sh ONLY when needed: first run (no
+    # certificate yet) or the copied certificate expires within 2 days
+    # (renewal broke).  Otherwise it costs one file check.
+    #   BOT_DASHBOARD_LETSENCRYPT=0          turn the automatic setup off
+    #   BOT_DASHBOARD_PUBLIC_ADDRESS=x.y.z   address/domain to certify
+    #                                        (default: detected public IP)
+    # A failed attempt (port 80 not forwarded, no sudo, ...) is retried
+    # at most once a day; meanwhile the private-CA certificate is used.
+    LE_RETRY_SECONDS = 24 * 3600
+
+    @staticmethod
+    def _le_cert_ok(cert):
+        import datetime as _dt
+        try:
+            from cryptography import x509
+            with open(cert, 'rb') as fh:
+                c = x509.load_pem_x509_certificate(fh.read())
+            na = getattr(c, 'not_valid_after_utc', None) or \
+                c.not_valid_after.replace(tzinfo=_dt.timezone.utc)
+            return na > _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=2)
+        except ImportError:
+            import subprocess
+            return subprocess.run(['openssl', 'x509', '-checkend', '172800', '-noout', '-in', cert],
+                                  capture_output=True).returncode == 0
+        except Exception:
+            return False
+
+    @staticmethod
+    def _detect_public_address():
+        import urllib.request
+        for url in ('https://api.ipify.org', 'https://checkip.amazonaws.com'):
+            try:
+                with urllib.request.urlopen(url, timeout=6) as r:
+                    ip = r.read().decode().strip()
+                import ipaddress
+                if ipaddress.ip_address(ip).is_global:
+                    return ip
+            except Exception:
+                continue
+        return None
+
+    @classmethod
+    def _auto_letsencrypt_if_needed(cls, le_cert, le_key):
+        import json, shutil, subprocess, sys
+        if os.environ.get('BOT_DASHBOARD_LETSENCRYPT', '1').strip().lower() in ('0', 'false', 'no', 'off'):
+            return
+        if os.path.exists(le_cert) and os.path.exists(le_key) and cls._le_cert_ok(le_cert):
+            return                                   # already set up and healthy
+        here = os.path.dirname(os.path.abspath(__file__))
+        script = os.path.join(here, 'setup_https_letsencrypt.sh')
+        state_file = os.path.join(here, 'letsencrypt_state.json')
+        if not os.path.exists(script) or not shutil.which('bash'):
+            return
+        try:
+            with open(state_file) as fh:
+                st = json.load(fh)
+            if time.time() - float(st.get('last_fail', 0)) < cls.LE_RETRY_SECONDS:
+                print("[dashboard] Let's Encrypt setup failed recently "
+                      f"({st.get('reason', '?')}); retrying after 24h. Using private-CA certificate.")
+                return
+        except Exception:
+            pass
+        address = (os.environ.get('BOT_DASHBOARD_PUBLIC_ADDRESS', '').strip()
+                   or cls._detect_public_address())
+        def fail(reason):
+            print(f"[dashboard] Let's Encrypt setup skipped/failed: {reason}. "
+                  "Using private-CA certificate (see /setup).")
+            try:
+                with open(state_file, 'w') as fh:
+                    json.dump({'last_fail': time.time(), 'reason': reason}, fh)
+            except Exception:
+                pass
+        if not address:
+            return fail('could not detect public IP (set BOT_DASHBOARD_PUBLIC_ADDRESS)')
+        print(f"[dashboard] no valid Let's Encrypt certificate - running first-time setup for {address} ...")
+        print("[dashboard] (needs sudo, and port 80 forwarded to this machine from the internet)")
+        if os.geteuid() == 0:
+            cmd = ['bash', script, address]
+        elif shutil.which('sudo'):
+            interactive = sys.stdin is not None and sys.stdin.isatty()
+            cmd = ['sudo'] + ([] if interactive else ['-n']) + ['bash', script, address]
+        else:
+            return fail('sudo not available')
+        try:
+            r = subprocess.run(cmd, timeout=900)
+        except subprocess.TimeoutExpired:
+            return fail('setup timed out')
+        except Exception as e:
+            return fail(str(e))
+        if r.returncode == 0 and os.path.exists(le_cert) and cls._le_cert_ok(le_cert):
+            print("[dashboard] Let's Encrypt certificate installed - browsers will trust the dashboard.")
+            try: os.remove(state_file)
+            except OSError: pass
+        else:
+            fail(f'setup script exit code {r.returncode}')
 
     @staticmethod
     def _start_cert_reload(ctx, cert, key):

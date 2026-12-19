@@ -728,6 +728,13 @@ On the machine that runs the robot, with port 80 forwarded to it from the intern
 
     sudo bash setup_https_letsencrypt.sh <public-ip-or-domain>
 
+**Automatic:** the robot runs this script by itself at startup, only on the first
+run or when the certificate is within 2 days of expiring. It detects the public
+IP (override with `BOT_DASHBOARD_PUBLIC_ADDRESS=your.domain`), asks for the sudo
+password if started in a terminal, and if setup fails (e.g. port 80 not
+forwarded) it uses the private-CA certificate and retries once a day.
+`BOT_DASHBOARD_LETSENCRYPT=0` turns the automatic setup off.
+
 The script installs certbot, gets the certificate, copies it to
 `~/.billionaire_robot_cert.pem` / `~/.billionaire_robot_key.pem` and turns on
 automatic renewal. The robot uses those files automatically, ahead of the
