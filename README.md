@@ -49,7 +49,7 @@ Beside it runs a second desk, the **NYSE Trading Floor**: once a minute a Moment
 | **Hold time** | Minutes, not days — most winners are 5-minute moves; a runner is allowed up to an hour while RSI stays elevated |
 | **Overnight** | Anything green by a penny is sold before the bell; losers may carry up to two trading days |
 | **Data** | Alpaca IEX daily bars (fast path), yfinance for intraday 1m/5m and fallback |
-| **Dashboard** | WebSocket on `0.0.0.0:8765` (all interfaces), 1 Hz, 28 live tiles |
+| **Dashboard** | HTTPS page on `0.0.0.0:8765`, WebSocket on `0.0.0.0:8764` (all interfaces), 1 Hz, 28 live tiles |
 
 ---
 
@@ -148,7 +148,8 @@ Put these in `~/.bashrc` so they survive a reboot. **Start on paper.** Switch th
 |---|---|---|
 | `BOT_DASHBOARD_HOST` | `0.0.0.0` | Dashboard WebSocket bind address (set `127.0.0.1` for localhost only) |
 | `BOT_DASHBOARD_USER` / `BOT_DASHBOARD_PASS` | *(asked at startup)* | Dashboard website login; if unset, the bot asks once at first start and saves it as a salted scrypt hash in `dashboard_login.json` (run with `--reset-dashboard-login` to change) |
-| `BOT_DASHBOARD_PORT` | `8765` | Dashboard WebSocket port |
+| `BOT_DASHBOARD_PORT` | `8765` | Dashboard HTTPS page port |
+| `BOT_DASHBOARD_WS_PORT` | `8764` | Dashboard WebSocket port (TLS, same cert) |
 | `BOT_DASHBOARD_TOKEN` | *(none)* | Shared secret; the dashboard must pass `?token=` to connect |
 | `NYSE_FLOOR_DISABLED` | *(unset)* | Set to `1` to keep the NYSE Trading Floor from starting |
 | `NYSE_FLOOR_NO_NATIVE` | *(unset)* | Set to `1` to skip the C++23 engine and use the numpy math |
@@ -172,9 +173,9 @@ xdg-open alpaca_dashboard_v25.html
 If the dashboard is on another machine, or you changed the port:
 
 ```
-https://SERVER_IP:8765/         # bot serves the page over HTTPS; websocket tunnels through the same port — remote access
-alpaca_dashboard_v25.html?ws=ws://192.168.1.40:8765
-alpaca_dashboard_v25.html?wsPort=8765&token=YOUR_TOKEN
+https://SERVER_IP:8765/         # bot serves the page over HTTPS; websocket on port 8764 (accept the cert once at https://SERVER_IP:8764/ too) — remote access
+alpaca_dashboard_v25.html?ws=ws://192.168.1.40:8764
+alpaca_dashboard_v25.html?wsPort=8764&token=YOUR_TOKEN
 ```
 
 **First run takes a while.** The brains pretrain before the first trade: Brain B (risk) and Brain D (portfolio) on 20,000 synthetic snapshots each, then the timing brain's head on real historical sequences, then Brain F (bullish picker). On CPU this is tens of minutes. It happens once — the models are cached on disk and reloaded after that. The NYSE Trading Floor also trains its XGBoost, TensorFlow and scikit-learn brains on the first start (about 30 days of 1-minute bars); until they finish, only its Momentum and Order Book brains vote.
@@ -644,7 +645,7 @@ The constants live near the top of the `.py` file; the dashboard-editable ones a
 
 ## 🔧 Troubleshooting
 
-**Dashboard shows "disconnected"** — the bot is not running, or it is not listening where the page is looking. Check the terminal for the dashboard startup line, then try `alpaca_dashboard_v25.html?ws=ws://127.0.0.1:8765`. If you set `BOT_DASHBOARD_TOKEN`, the page needs `&token=` too (code 4401 means the token is wrong or missing).
+**Dashboard shows "disconnected"** — the bot is not running, or it is not listening where the page is looking. Check the terminal for the dashboard startup line, then try `alpaca_dashboard_v25.html?ws=ws://127.0.0.1:8764`. If you set `BOT_DASHBOARD_TOKEN`, the page needs `&token=` too (code 4401 means the token is wrong or missing).
 
 **`ImportError: libta_lib.so.0`** — the C library is not installed or `ldconfig` was not run. Redo step 1.
 

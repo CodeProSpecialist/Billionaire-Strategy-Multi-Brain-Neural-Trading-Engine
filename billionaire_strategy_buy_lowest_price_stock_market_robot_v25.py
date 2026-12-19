@@ -24833,7 +24833,8 @@ DASHBOARD_WS_ENABLED = True
 # with BOT_DASHBOARD_HOST=127.0.0.1 to restrict to localhost. Set
 # BOT_DASHBOARD_TOKEN=<secret> whenever binding beyond loopback.
 DASHBOARD_WS_HOST = os.environ.get('BOT_DASHBOARD_HOST', '0.0.0.0').strip() or '0.0.0.0'
-DASHBOARD_WS_PORT = int(os.environ.get('BOT_DASHBOARD_PORT', '8765'))
+DASHBOARD_WS_PORT = int(os.environ.get('BOT_DASHBOARD_PORT', '8765'))      # HTTPS page
+DASHBOARD_SOCKET_PORT = int(os.environ.get('BOT_DASHBOARD_WS_PORT', '8764'))  # websocket
 DASHBOARD_BROADCAST_INTERVAL_SECS = 3.0
 
 # ────────────────────────────────────────────────────────────────────────
@@ -25022,7 +25023,19 @@ class DashboardWSEngine:
             # inside the server's encrypted connection on the same port.
             ssl=self._ssl_context(),
         )
-        print(f"[dashboard] open https://<server-ip>:{self.port}/ in a browser")
+        # Dedicated websocket listener on DASHBOARD_SOCKET_PORT (default 8764),
+        # tunneled through the same TLS cert as the HTTPS page.
+        ws_server = None
+        if DASHBOARD_SOCKET_PORT != self.port:
+            ws_server = await self._ws_mod.serve(
+                self._client_handler, self.host, DASHBOARD_SOCKET_PORT,
+                ping_interval=20, ping_timeout=20,
+                max_size=self._MAX_MSG_BYTES,
+                process_request=self._http_page,
+                ssl=self._ssl_context(),
+            )
+        print(f"[dashboard] open https://<server-ip>:{self.port}/ in a browser "
+              f"(websocket on port {DASHBOARD_SOCKET_PORT})")
         logging.info(f"[dashboard] listening on ws://{self.host}:{self.port}")
         try:
             while not self._stop.is_set():
@@ -25032,9 +25045,11 @@ class DashboardWSEngine:
                     logging.debug(f"[dashboard] broadcast tick: {e}")
                 await asyncio.sleep(DASHBOARD_BROADCAST_INTERVAL_SECS)
         finally:
-            server.close()
-            try: await server.wait_closed()
-            except Exception: pass
+            for srv in (server, ws_server):
+                if srv is None: continue
+                srv.close()
+                try: await srv.wait_closed()
+                except Exception: pass
 
     # ---- HTTPS / WSS ----------------------------------------------------
     # Uses BOT_DASHBOARD_CERT + BOT_DASHBOARD_KEY if set (e.g. a real
