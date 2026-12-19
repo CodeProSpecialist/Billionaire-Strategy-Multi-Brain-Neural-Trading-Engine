@@ -726,36 +726,22 @@ Powered by the open-source giants: **alpaca-trade-api**, **alpaca-py**, **NumPy*
 
 ## Trusted HTTPS for the dashboard
 
-The dashboard signs its HTTPS certificate with its own private certificate
-authority (`dashboard_ca.pem`, made once, valid 10 years). Install that CA one
-time on each phone/computer and Safari, Chrome and Firefox show the padlock.
+The robot sets up a free **Let's Encrypt** certificate by itself at startup —
+only on the first run, or when the certificate is within 2 days of expiring.
+Browsers trust it with no setup on your phone or computer.
 
-1. Start the robot, then open `https://<robot-ip>:8765/setup` (no login needed).
-2. Check the CA fingerprint matches the one printed in the terminal.
-3. Download `/ca.crt` and follow the per-device steps on that page
-   (iPhone: install profile, then Settings → General → About →
-   Certificate Trust Settings → turn it ON).
+- **Needs:** port 80 forwarded from the internet to the robot's machine, and
+  your sudo password the first time if the robot is started in a terminal.
+- **Address:** the robot detects its public IP. To use a domain instead, set
+  `BOT_DASHBOARD_PUBLIC_ADDRESS=your.domain`.
+- **Renewal:** automatic; the robot loads a renewed certificate within an hour
+  without a restart.
+- **Manual run** (same thing the robot does): `sudo bash setup_https_letsencrypt.sh <public-ip-or-domain>`
+- **Turn off:** `BOT_DASHBOARD_LETSENCRYPT=0`.
 
-The leaf certificate renews itself (397 days, or when the LAN IP changes) and
-stays trusted. Keep `dashboard_ca_key.pem` private — it is in `.gitignore`.
-A real certificate (Let's Encrypt, `tailscale cert`) can still be used via
-`BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY`.
+Open `https://<that-address>:8765/`. The website login is still required.
 
-### Free Let's Encrypt certificate (no device setup)
-
-On the machine that runs the robot, with port 80 forwarded to it from the internet:
-
-    sudo bash setup_https_letsencrypt.sh <public-ip-or-domain>
-
-**Automatic:** the robot runs this script by itself at startup, only on the first
-run or when the certificate is within 2 days of expiring. It detects the public
-IP (override with `BOT_DASHBOARD_PUBLIC_ADDRESS=your.domain`), asks for the sudo
-password if started in a terminal, and if setup fails (e.g. port 80 not
-forwarded) it uses the private-CA certificate and retries once a day.
-`BOT_DASHBOARD_LETSENCRYPT=0` turns the automatic setup off.
-
-The script installs certbot, gets the certificate, copies it to
-`~/.billionaire_robot_cert.pem` / `~/.billionaire_robot_key.pem` and turns on
-automatic renewal. The robot uses those files automatically, ahead of the
-private CA, and reloads a renewed certificate within an hour without a
-restart. Open `https://<that-address>:8765/`; the website login is still required.
+**Fallback:** if Let's Encrypt can't be set up yet (for example port 80 isn't
+forwarded), the robot uses a certificate from its own certificate authority
+and retries Let's Encrypt once a day. To trust that one on a device, open
+`https://<robot-ip>:8765/setup` and follow the steps there.
