@@ -25307,37 +25307,12 @@ class DashboardWSEngine:
             if data and time.time() - ts < 1.0:
                 return data
             try:
-                data = json.dumps(self._json_clean(self._build_state()),
-                                  default=str, allow_nan=False).encode()
+                data = json.dumps(self._build_state(), default=str).encode()
             except Exception as e:
-                logging.warning(f"[dashboard] state build failed: {e}")
+                logging.debug(f"[dashboard] state build failed: {e}")
                 data = data or b'{"type":"state"}'
             self._state_cache = (time.time(), data)
             return data
-
-    # Browsers' JSON.parse rejects NaN / Infinity, which Python's json.dumps
-    # writes by default — one NaN indicator made every poll fail and the page
-    # showed "disconnected". Turn them (and numpy numbers) into plain JSON.
-    @classmethod
-    def _json_clean(cls, v):
-        import math
-        if isinstance(v, bool) or v is None or isinstance(v, (str, int)):
-            return v
-        if isinstance(v, float):
-            return v if math.isfinite(v) else None
-        if isinstance(v, dict):
-            return {str(k): cls._json_clean(x) for k, x in v.items()}
-        if isinstance(v, (list, tuple, set, deque)):
-            return [cls._json_clean(x) for x in v]
-        tolist = getattr(v, 'tolist', None)          # numpy arrays / scalars
-        if callable(tolist):
-            try: return cls._json_clean(tolist())
-            except Exception: pass
-        item = getattr(v, 'item', None)
-        if callable(item):
-            try: return cls._json_clean(item())
-            except Exception: pass
-        return str(v)
 
     @staticmethod
     def _page_bytes():
