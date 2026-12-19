@@ -191,6 +191,7 @@ alpaca_dashboard_v25.html?wsPort=8764&token=YOUR_TOKEN
 - **Other programs on your network** can connect straight to `ws://SERVER_IP:8764` (add `?token=YOUR_TOKEN` if you set one).
 - **You only accept the certificate once**, on 8765. Port 8764 has no certificate.
 - **The websocket does not reveal your password.** Your dashboard username and password are only sent to the HTTPS page on port 8765, which is encrypted. The robot keeps only a salted scrypt hash of the password, never the password itself. The unencrypted websocket on 8764 just streams the live dashboard data: indicators, signals, prices and bot status. To connect, it uses a random session token that is made new each run, not your password.
+- **Keep 8764 on your own network.** Anyone who can watch direct `ws://` traffic to 8764 could read the dashboard data and the session token, and with that token send dashboard commands (such as Sell All) until the robot restarts. Browser traffic is safe because it goes through encrypted 8765, so leave 8764 closed in your firewall unless you need direct connections.
 - **Login / token** is checked on 8764, so it covers both routes.
 - **Firewall:** for browser access only 8765 needs to be open. Open 8764 too only if other machines connect to the websocket directly.
 
