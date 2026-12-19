@@ -704,3 +704,20 @@ Powered by the open-source giants: **alpaca-trade-api**, **alpaca-py**, **NumPy*
 
 ### *Your capital. Your robot.*
 ### **Let it hunt.**
+
+## Removing the browser "not private / steal your information" warning
+
+The dashboard signs its HTTPS certificate with its own private certificate
+authority (`dashboard_ca.pem`, made once, valid 10 years). Install that CA one
+time on each phone/computer and Safari, Chrome and Firefox show a normal padlock.
+
+1. Start the robot, then open `https://<robot-ip>:8765/setup` (no login needed).
+2. Check the CA fingerprint matches the one printed in the terminal.
+3. Download `/ca.crt` and follow the per-device steps on that page
+   (iPhone: install profile, then Settings → General → About →
+   Certificate Trust Settings → turn it ON).
+
+The leaf certificate renews itself (397 days, or when the LAN IP changes) and
+stays trusted. Keep `dashboard_ca_key.pem` private — it is in `.gitignore`.
+A real certificate (Let's Encrypt, `tailscale cert`) can still be used via
+`BOT_DASHBOARD_CERT` / `BOT_DASHBOARD_KEY`.

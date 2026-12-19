@@ -37,3 +37,5 @@ nyse_floor_state.json
 dashboard_cert.pem
 dashboard_key.pem
 dashboard_login.json
+dashboard_ca.pem
+dashboard_ca_key.pem

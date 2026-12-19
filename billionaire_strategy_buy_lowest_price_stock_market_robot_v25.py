@@ -25126,29 +25126,131 @@ class DashboardWSEngine:
                 raise RuntimeError("openssl could not write a certificate: "
                                    + r.stderr.decode('utf-8', 'replace').strip())
         else:
+            # Leaf signed by the robot's own private CA (see _ensure_local_ca).
+            # Once that CA is installed + trusted on a device, Safari, Chrome
+            # and Firefox show the normal padlock instead of the red
+            # "attackers might be trying to steal your information" page.
+            ca_cert, ca_key = cls._ensure_local_ca()
             k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-            subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'localhost'),
-                              x509.NameAttribute(NameOID.ORGANIZATION_NAME, 'Security Certificate')])
+            subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[1] if len(names) > 1 else 'localhost'),
+                              x509.NameAttribute(NameOID.ORGANIZATION_NAME, 'Billionaire Strategy Robot Dashboard')])
             alt = [x509.DNSName(n) for n in names]
             for a in addresses:
                 try: alt.append(x509.IPAddress(ipaddress.ip_address(a)))
                 except ValueError: pass
             now = _dt.datetime.now(_dt.timezone.utc)
-            c = (x509.CertificateBuilder().subject_name(subj).issuer_name(subj)
+            c = (x509.CertificateBuilder().subject_name(subj).issuer_name(ca_cert.subject)
                  .public_key(k.public_key()).serial_number(x509.random_serial_number())
                  .not_valid_before(now - _dt.timedelta(minutes=5))
                  .not_valid_after(now + _dt.timedelta(days=days))
                  .add_extension(x509.SubjectAlternativeName(alt), critical=False)
                  .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-                 .sign(k, hashes.SHA256()))
+                 .add_extension(x509.KeyUsage(digital_signature=True, key_encipherment=True,
+                                content_commitment=False, data_encipherment=False, key_agreement=False,
+                                key_cert_sign=False, crl_sign=False, encipher_only=False,
+                                decipher_only=False), critical=True)
+                 # Apple (Safari/iOS/macOS) REQUIRES serverAuth EKU on TLS leaves
+                 .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+                 .add_extension(x509.SubjectKeyIdentifier.from_public_key(k.public_key()), critical=False)
+                 .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+                 .sign(ca_key, hashes.SHA256()))
             with open(key, 'wb') as fh:
                 fh.write(k.private_bytes(serialization.Encoding.PEM,
                          serialization.PrivateFormat.TraditionalOpenSSL,
                          serialization.NoEncryption()))
+            # full chain: leaf then CA
             with open(cert, 'wb') as fh:
                 fh.write(c.public_bytes(serialization.Encoding.PEM))
+                fh.write(ca_cert.public_bytes(serialization.Encoding.PEM))
         try: os.chmod(key, 0o600)
         except Exception: pass
+
+    # ---- private certificate authority -----------------------------------
+    # dashboard_ca.pem / dashboard_ca_key.pem live next to the script and are
+    # made ONCE (10 years). Install dashboard_ca.pem on each phone/PC one time
+    # (the page serves it at /ca.crt and instructions at /setup, no login
+    # needed); leaf certs it signs are renewed automatically and stay trusted.
+    # Keep dashboard_ca_key.pem private - never commit it.
+    CA_CERT_NAME = 'dashboard_ca.pem'
+    CA_KEY_NAME = 'dashboard_ca_key.pem'
+
+    @classmethod
+    def _ca_paths(cls):
+        here = os.path.dirname(os.path.abspath(__file__))
+        return os.path.join(here, cls.CA_CERT_NAME), os.path.join(here, cls.CA_KEY_NAME)
+
+    @classmethod
+    def _ensure_local_ca(cls):
+        import datetime as _dt
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        ca_path, ca_key_path = cls._ca_paths()
+        if os.path.exists(ca_path) and os.path.exists(ca_key_path):
+            try:
+                with open(ca_path, 'rb') as fh:
+                    ca_cert = x509.load_pem_x509_certificate(fh.read())
+                with open(ca_key_path, 'rb') as fh:
+                    ca_key = serialization.load_pem_private_key(fh.read(), password=None)
+                na = getattr(ca_cert, 'not_valid_after_utc', None) or \
+                    ca_cert.not_valid_after.replace(tzinfo=_dt.timezone.utc)
+                if na > _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=30):
+                    return ca_cert, ca_key
+            except Exception as e:
+                print(f"[dashboard] could not load private CA ({e}); making a new one")
+        import socket
+        host = socket.gethostname() or 'robot'
+        k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f'Billionaire Robot Dashboard CA ({host})'),
+                          x509.NameAttribute(NameOID.ORGANIZATION_NAME, 'Billionaire Strategy Robot')])
+        now = _dt.datetime.now(_dt.timezone.utc)
+        c = (x509.CertificateBuilder().subject_name(subj).issuer_name(subj)
+             .public_key(k.public_key()).serial_number(x509.random_serial_number())
+             .not_valid_before(now - _dt.timedelta(minutes=5))
+             .not_valid_after(now + _dt.timedelta(days=3650))
+             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+             .add_extension(x509.KeyUsage(digital_signature=True, key_encipherment=False,
+                            content_commitment=False, data_encipherment=False, key_agreement=False,
+                            key_cert_sign=True, crl_sign=True, encipher_only=False,
+                            decipher_only=False), critical=True)
+             .add_extension(x509.SubjectKeyIdentifier.from_public_key(k.public_key()), critical=False)
+             .sign(k, hashes.SHA256()))
+        fd = os.open(ca_key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'wb') as fh:
+            fh.write(k.private_bytes(serialization.Encoding.PEM,
+                     serialization.PrivateFormat.TraditionalOpenSSL,
+                     serialization.NoEncryption()))
+        with open(ca_path, 'wb') as fh:
+            fh.write(c.public_bytes(serialization.Encoding.PEM))
+        print("[dashboard] created private certificate authority " + ca_path)
+        print("[dashboard] >>> install it once on each device: open https://<this-ip>:"
+              "8765/setup  (instructions + download, no login)")
+        return c, k
+
+    @staticmethod
+    def _issued_by_local_ca(cert_path, ca_path):
+        try:
+            from cryptography import x509
+            with open(cert_path, 'rb') as fh: leaf = x509.load_pem_x509_certificate(fh.read())
+            with open(ca_path, 'rb') as fh: ca = x509.load_pem_x509_certificate(fh.read())
+            ca.public_key().verify(leaf.signature, leaf.tbs_certificate_bytes,
+                                   __import__('cryptography.hazmat.primitives.asymmetric.padding',
+                                              fromlist=['PKCS1v15']).PKCS1v15(),
+                                   leaf.signature_hash_algorithm)
+            return leaf.issuer == ca.subject
+        except Exception:
+            return False
+
+    @classmethod
+    def _ca_der_bytes(cls):
+        import ssl
+        ca_path, _ = cls._ca_paths()
+        try:
+            with open(ca_path, 'rb') as fh:
+                return ssl.PEM_cert_to_DER_cert(fh.read().decode('ascii'))
+        except Exception:
+            return None
 
     @staticmethod
     def _certificate_fingerprint(cert_path):
@@ -25174,11 +25276,24 @@ class DashboardWSEngine:
         if not (env_cert and env_key):
             force = os.environ.get('BOT_DASHBOARD_REGENERATE_CERT', '').strip().lower() in ('1', 'true', 'yes')
             have = os.path.exists(cert) and os.path.exists(key)
-            if force or not have or not cls._certificate_covers(cert, addresses):
-                print("[dashboard] creating self-signed HTTPS certificate for "
+            ca_path, _ca_k = cls._ca_paths()
+            try:
+                import cryptography  # noqa: F401
+                want_ca = True
+            except ImportError:
+                want_ca = False
+            stale_self_signed = want_ca and have and not (
+                os.path.exists(ca_path) and cls._issued_by_local_ca(cert, ca_path))
+            if force or not have or stale_self_signed or not cls._certificate_covers(cert, addresses):
+                print("[dashboard] creating HTTPS certificate for "
                       + ", ".join(names + addresses) + " ...")
                 cls._write_certificate(cert, key, names, addresses)
-                print("[dashboard] new certificate: accept the browser warning once.")
+                if want_ca:
+                    print("[dashboard] new certificate signed by the robot's private CA. "
+                          "Devices that trust dashboard_ca.pem show no warning (see /setup).")
+                else:
+                    print("[dashboard] new self-signed certificate (pip install cryptography "
+                          "for the no-warning private-CA mode): accept the browser warning once.")
         fp = cls._certificate_fingerprint(cert)
         if fp:
             print(f"[dashboard] certificate SHA-256 fingerprint: {fp}")
@@ -25224,6 +25339,36 @@ class DashboardWSEngine:
             return Response(200, 'OK', h, body)
         return HTTPStatus.OK, hdrs, body
 
+    def _setup_page_bytes(self):
+        fp = None
+        try:
+            import hashlib
+            der = self._ca_der_bytes()
+            if der:
+                d = hashlib.sha256(der).hexdigest().upper()
+                fp = ":".join(d[i:i + 2] for i in range(0, len(d), 2))
+        except Exception:
+            pass
+        return ("""<!DOCTYPE html><html><head><meta charset='utf-8'>
+<meta name='viewport' content='width=device-width,initial-scale=1'>
+<title>Trust the robot dashboard</title></head>
+<body style='font-family:-apple-system,sans-serif;background:#111;color:#eee;padding:1.2em;max-width:720px;line-height:1.5'>
+<h2>Remove the red security warning (one time per device)</h2>
+<p><a style='font-size:1.2em;color:#6cf' href='/ca.crt'>&#11015; Download Billionaire-Robot-CA.crt</a></p>
+<p style='font-size:.85em;color:#aaa'>CA SHA-256: """ + (fp or 'n/a') + """<br>
+Only install it if this fingerprint matches the one printed in the robot's terminal.</p>
+<h3>iPhone / iPad (Safari, Chrome, Firefox)</h3><ol>
+<li>Open this page in <b>Safari</b>, tap Download, tap <b>Allow</b>.</li>
+<li>Settings &rarr; <b>Profile Downloaded</b> &rarr; Install (enter passcode).</li>
+<li>Settings &rarr; General &rarr; About &rarr; <b>Certificate Trust Settings</b> &rarr; turn ON the Billionaire Robot CA.</li></ol>
+<h3>Mac</h3><ol><li>Double-click the file &rarr; Keychain Access (System) &rarr; double-click it &rarr; Trust &rarr; <b>Always Trust</b>.</li></ol>
+<h3>Windows</h3><ol><li>Double-click the file &rarr; Install Certificate &rarr; Local Machine &rarr; place in <b>Trusted Root Certification Authorities</b>.</li></ol>
+<h3>Linux (Chrome)</h3><ol><li>chrome://settings/certificates &rarr; Authorities &rarr; Import &rarr; tick "identify websites".</li></ol>
+<h3>Firefox on desktop</h3><ol><li>Settings &rarr; Privacy &amp; Security &rarr; View Certificates &rarr; Authorities &rarr; Import &rarr; tick "identify websites".</li></ol>
+<h3>Android</h3><ol><li>Settings &rarr; Security &rarr; Encryption &amp; credentials &rarr; Install a certificate &rarr; <b>CA certificate</b>.</li></ol>
+<p>Then close the tab and reopen <a style='color:#6cf' href='/'>the dashboard</a>. Always use the same address the robot printed (IP or hostname).</p>
+</body></html>""").encode()
+
     # ---- HTTPS page server on port 8765 (page only, never a websocket) --
     def _start_https_page_server(self, ssl_ctx):
         import http.server, socketserver
@@ -25265,8 +25410,18 @@ class DashboardWSEngine:
                 owner._state_cache = (0.0, b'')     # next poll shows the change
                 return self._send(200, json.dumps(res).encode(), 'application/json')
             def do_GET(self):
+                route = self.path.split('?', 1)[0]
+                # Public (no login): the CA certificate is not secret.
+                if route in ('/ca.crt', '/ca.cer', '/dashboard_ca.crt'):
+                    der = owner._ca_der_bytes()
+                    if not der:
+                        return self._send(404, b'no private CA in use', 'text/plain')
+                    return self._send(200, der, 'application/x-x509-ca-cert',
+                        [('Content-Disposition', 'attachment; filename="Billionaire-Robot-CA.crt"')])
+                if route == '/setup':
+                    return self._send(200, owner._setup_page_bytes(), 'text/html; charset=utf-8')
                 if not self._authed(): return
-                if self.path.split('?', 1)[0] == '/api/state':
+                if route == '/api/state':
                     return self._send(200, owner._state_bytes(), 'application/json')
                 code, body = owner._page_bytes()
                 if code == 200:
