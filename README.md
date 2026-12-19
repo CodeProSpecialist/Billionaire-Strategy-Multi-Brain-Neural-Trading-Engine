@@ -24,8 +24,8 @@ Beside it runs a second desk, the **NYSE Trading Floor**: once a minute a Moment
   - [Primary Deployment One Hour Buy Window](#primary-deployment-one-hour-buy-window)
   - [Override-day BRK.B deployment sleeve](#override-day-brkb-deployment-sleeve)
   - [The override is hidden by default](#the-override-is-hidden-by-default)
-- [NYSE Trading Floor Dialogue](#%EF%B8%8F-nyse-trading-floor-dialogue-xgboost--tensorflow--scikit-learn--c23)
-- [Position sizing: Kelly, ATR and the $5 cash reserve](#-position-sizing-kelly-atr-and-the-5-cash-reserve)
+- [NYSE Trading Floor Dialogue](#nyse-trading-floor)
+- [Position sizing: Kelly, ATR and the $5 cash reserve](#position-sizing)
 - [The features that actually move the needle](#-the-features-that-actually-move-the-needle)
 - [Configuration reference](#-configuration-reference)
 - [Troubleshooting](#-troubleshooting)
@@ -462,6 +462,7 @@ Pause new entries, resume, sell everything at market, or emergency stop (pause p
 
 ---
 
+<a id="nyse-trading-floor"></a>
 ## 🏛️ NYSE Trading Floor Dialogue (XGBoost · TensorFlow · scikit-learn · C++23)
 
 ![NYSE Trading Floor Dialogue](docs/images/30-nyse-trading-floor.png)
@@ -516,6 +517,7 @@ Files: `nyse_floor.py` (floor, brains, Alpaca adapter), `stock_ml.py` (features,
 
 ---
 
+<a id="position-sizing"></a>
 ## 📐 Position sizing: Kelly, ATR and the $5 cash reserve
 
 **Main strategy.** With **Kelly position sizing** ON (Settings tile, on by default, saved across restarts), a stock with 10+ closed trades — at least one win and one loss — is sized at one-third of classic Kelly × equity, capped at 5% of equity. Stocks without that history, or with a non-positive Kelly, use ATR risk sizing. Turn the switch OFF to use ATR sizing for everything.
