@@ -1383,19 +1383,35 @@ const WS = (() => {
   }
 
   async function poll() {
+    if (location.protocol === 'file:') {
+      setStatus('open https://<robot-ip>:8765/ instead of the file', false);
+      return;
+    }
+    let r;
     try {
-      const r = await fetch('/api/state', {credentials: 'same-origin', cache: 'no-store'});
-      if (r.status === 401) { connected = false; setStatus('login required — reload the page', false); }
-      else if (!r.ok) { connected = false; setStatus(`server error ${r.status} — retrying`, false); }
-      else {
-        const msg = await r.json();
+      r = await fetch('/api/state', {credentials: 'same-origin', cache: 'no-store'});
+    } catch (e) {
+      connected = false; setStatus('disconnected — retrying (robot not reachable)', false);
+      console.warn('[poll] network', e);
+      timer = setTimeout(poll, POLL_MS); return;
+    }
+    if (r.status === 401) { connected = false; setStatus('login required — reload the page', false); }
+    else if (!r.ok) { connected = false; setStatus(`server error ${r.status} — retrying`, false); }
+    else {
+      let msg = null;
+      try {
+        // Older robots could send NaN/Infinity, which JSON.parse rejects.
+        const txt = await r.text();
+        msg = JSON.parse(txt.replace(/\b(-?Infinity|NaN)\b/g, 'null'));
+      } catch (e) {
+        connected = false; setStatus('bad data from robot: ' + e.message, false);
+        console.error('[poll] parse', e);
+      }
+      if (msg) {
         if (!connected) setStatus(`connected → ${location.host}`, true);
         connected = true;
-        if (msg && msg.type === 'state') { try { render(msg); } catch (e) { console.error(e); } }
+        if (msg.type === 'state') { try { render(msg); } catch (e) { console.error('[render]', e); } }
       }
-    } catch (e) {
-      if (connected) console.warn('[poll] lost connection', e);
-      connected = false; setStatus('disconnected — retrying', false);
     }
     timer = setTimeout(poll, POLL_MS);
   }
