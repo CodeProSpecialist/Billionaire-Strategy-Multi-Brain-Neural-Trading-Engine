@@ -1400,11 +1400,11 @@ const WS = (() => {
     if (override) return override + (override.includes('?') ? '' : qs);
     const port = p.get('wsPort') || '8765';
     if (p.get('proxy') === '1' && location.host) {
-      const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const scheme = 'ws:';  // unencrypted websocket only
       return `${scheme}//${location.host}/ws${qs}`;
     }
     const host   = location.hostname || '127.0.0.1';
-    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const scheme = 'ws:';  // unencrypted websocket only
     return `${scheme}//${host}:${port}${qs}`;
   }
 
