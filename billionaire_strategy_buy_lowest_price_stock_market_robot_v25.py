@@ -37,6 +37,8 @@ def _bootstrap_dependencies():
         ("schedule",                "schedule"),
         ("websockets",              "websockets"),        # dashboard WS server
         ("requests",                "requests"),          # brain_f Alpaca News fetch
+        ("xgboost",                 "xgboost"),           # NYSE Trading Floor XGBoost Brain
+        ("sklearn",                 "scikit-learn"),      # NYSE Trading Floor scikit-learn Brain
     ]
     # Fast path: one `pip list` call, parse output, install only missing.
     try:
@@ -25193,6 +25195,14 @@ class DashboardWSEngine:
             except Exception as e:
                 logging.error("[dashboard] pd_regime_override failed: %s", e)
 
+        # ---- NYSE Trading Floor buying switch ----
+        elif cmd == 'nyse_floor_toggle':
+            try:
+                if NYSE_FLOOR is not None:
+                    NYSE_FLOOR.set_buying(bool(msg.get('enabled')))
+            except Exception as e:
+                logging.error('[nyse floor] toggle failed: %s', e)
+
         # ---- Brain Room — Trading Floor commands ----
         elif cmd == 'floor_clear':
             floor_clear()
@@ -26013,6 +26023,13 @@ class DashboardWSEngine:
             state['trading_floor'] = TRADING_FLOOR.snapshot()
         except Exception as e:
             state['trading_floor'] = {'error': str(e)}
+
+        # NYSE Trading Floor Dialogue tile
+        try:
+            state['nyse_floor'] = NYSE_FLOOR.snapshot() if NYSE_FLOOR is not None else {
+                'enabled': None, 'lines': [], 'error': 'NYSE floor not running'}
+        except Exception as e:
+            state['nyse_floor'] = {'enabled': None, 'lines': [], 'error': str(e)}
 
         # Composite grade: current-scan ranking + per-fill breakdowns
         try:
@@ -30400,6 +30417,32 @@ def v18_autonomy_review(trigger="daily"):
 # ═══ end V18 section ═════════════════════════════════════════════════════
 
 
+NYSE_FLOOR = None
+
+
+def start_nyse_trading_floor():
+    """Bring up the NYSE Trading Floor (nyse_floor.py) on its own threads."""
+    global NYSE_FLOOR
+    if NYSE_FLOOR is not None or os.environ.get("NYSE_FLOOR_DISABLED") == "1":
+        return NYSE_FLOOR
+    import nyse_floor as _nyse_floor
+
+    def _symbols():
+        syms = globals().get("symbols_to_buy") or []
+        return [to_alpaca(s) for s in syms]
+
+    def _blocked(sym):
+        try:
+            return BLACKLIST.is_blocked(sym) or BLACKLIST.is_blocked(to_yf(sym))
+        except Exception:
+            return False
+
+    broker = _nyse_floor.AlpacaBroker(api, alpaca_data_client, to_alpaca=to_alpaca)
+    NYSE_FLOOR = _nyse_floor.NYSETradingFloor(broker, _symbols, blocked_fn=_blocked).start()
+    print(f"[Startup] NYSE Trading Floor running (buying {'ON' if NYSE_FLOOR.buying else 'OFF'})", flush=True)
+    return NYSE_FLOOR
+
+
 def main():
     global symbols_to_buy
     print("Starting main trading program...")
@@ -30436,6 +30479,15 @@ def main():
     except Exception as _e:
         logging.error('[v18] could not enable brain room at startup: %s',
                       _e, exc_info=True)
+
+    # NYSE Trading Floor Dialogue: Momentum, Order Book, XGBoost, TensorFlow
+    # and scikit-learn brains discuss the next stock buy every minute (C++23
+    # analysis engine). When they agree and the dashboard switch is ON the floor
+    # buys, and its Exit Desk sells for profit. See nyse_floor.py.
+    try:
+        start_nyse_trading_floor()
+    except Exception as _e:
+        logging.error('[nyse floor] could not start: %s', _e, exc_info=True)
 
     try:
         threading.Thread(target=v18_boot, name="v18-boot", daemon=True).start()

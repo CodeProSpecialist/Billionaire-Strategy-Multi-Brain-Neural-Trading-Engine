@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(stock_engine LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+add_library(stock_engine SHARED stock_engine.cpp)
+target_compile_options(stock_engine PRIVATE -O3 -Wall -Wextra -Wpedantic -ffp-contract=off)
+set_target_properties(stock_engine PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

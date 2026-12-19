@@ -451,6 +451,44 @@ Pause new entries, resume, sell everything at market, or emergency stop (pause p
 
 ---
 
+## 🏛️ NYSE Trading Floor Dialogue (XGBoost · TensorFlow · scikit-learn · C++23)
+
+A second buying desk that runs beside the main strategy. Every minute during the
+regular session a room of brains discusses the next stock buy on the dashboard's
+**NYSE Trading Floor Dialogue** tile:
+
+| Brain | What it looks at |
+|---|---|
+| **Momentum Brain** | RSI 45–70, MACD histogram rising two bars, Chandelier Exit long, price above EMA20 |
+| **Order Book Brain** | share of size on the bid in the live IEX quote (≥55%) and share of buying in the last 3 minutes of prints by the tick rule (≥55%) |
+| **XGBoost Brain** | gradient-boosted trees trained on 1-minute history |
+| **TensorFlow Brain** | neural network trained on the same history |
+| **scikit-learn Brain** | histogram gradient boosting trained on the same history |
+| **Risk Manager** | market hours (no buys the first 5 or last 20 minutes), pattern-day-trader guard, $25 cash reserve, max 3 floor positions, $50 daily loss limit, thin markets (wide spread or < 20 prints in 3 min), blacklist |
+| **Floor Chair** | buys only when the Order Book Brain agrees, a voting model brain agrees (or Momentum when no model can vote), and a majority agree |
+| **Execution / Exit Desk** | $100 fractional market buy; sells on +0.6% take profit, −0.6% stop, momentum fade (peaked ≥ +0.25% then gave back 0.20%), or a 15-minute time cut |
+
+The models learn from the same features they score live: 22 candle features on
+1-minute bars plus the same 22 on rolling 5-minute bars, labelled 1 when price hits
++0.6% within 15 minutes before touching −0.6%. Each model is tested on the newest 20%
+of history it never saw; a model that does not beat the base rate is shown as
+*advisory only* and does not vote. Training runs automatically on first start and
+every weekday at 4:20 PM ET (`python3 train_stock_models.py` runs it by hand).
+
+Feature and order-flow math runs in a **C++23** engine (`cpp/stock_engine.cpp`),
+compiled automatically by `build_cpp.sh` (GCC 13+); without a compiler the numpy
+reference in `stock_ml.py` gives identical numbers.
+
+**Buying starts OFF.** Flip the switch on the tile to let the floor place orders; the
+setting survives restarts (`nyse_floor_state.json`). The Exit Desk keeps managing open
+floor positions either way. Settings via environment: `NYSE_FLOOR_DOLLARS`,
+`NYSE_FLOOR_MAX_OPEN`, `NYSE_FLOOR_MAX_DAILY_LOSS`, `NYSE_FLOOR_CASH_RESERVE`,
+`NYSE_FLOOR_TAKE_PROFIT_PCT`, `NYSE_FLOOR_STOP_LOSS_PCT`, `NYSE_FLOOR_TIME_CUT_MIN`,
+`NYSE_FLOOR_SCAN`; `NYSE_FLOOR_DISABLED=1` turns the floor off entirely.
+
+Files: `nyse_floor.py`, `stock_ml.py`, `train_stock_models.py`, `cpp/stock_engine.cpp`,
+`build_cpp.sh`, tests in `test_nyse_floor.py` (`python3 -m pytest -q test_nyse_floor.py`).
+
 ## 💡 The features that actually move the needle
 
 A lot of this robot is instrumentation. These are the parts that change outcomes.

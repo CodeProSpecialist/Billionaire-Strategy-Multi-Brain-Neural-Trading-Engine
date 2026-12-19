@@ -29,3 +29,8 @@ Thumbs.db
 *.swp
 .idea/
 .vscode/
+
+# NYSE floor native build + models + state
+cpp/build/
+nyse_models/
+nyse_floor_state.json

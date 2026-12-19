@@ -770,6 +770,39 @@ td.right, th.right { text-align: right; }
   </div>
 </div>
 
+<!-- ═══ NYSE TRADING FLOOR DIALOGUE (nyse_floor.py) ═══ -->
+<style>
+.nyf-sub{color:var(--fg3);font-size:13px;line-height:1.5;padding:10px 14px 0}
+.nyf-sw{display:flex;align-items:center;gap:10px;padding:10px 14px}
+.nyf-switch{position:relative;width:48px;height:26px;flex:none}
+.nyf-switch input{opacity:0;width:0;height:0}
+.nyf-slider{position:absolute;inset:0;background:#3a4256;border-radius:26px;cursor:pointer;transition:.2s}
+.nyf-slider:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.2s}
+.nyf-switch input:checked+.nyf-slider{background:#3f8f5a}
+.nyf-switch input:checked+.nyf-slider:before{transform:translateX(22px)}
+.nyf-switch input:disabled+.nyf-slider{opacity:.5;cursor:default}
+#nyfStatus{font-weight:700;letter-spacing:.04em;font-size:12px}
+#nyfFeed{max-height:420px;overflow-y:auto;padding:0 14px 12px;display:flex;flex-direction:column;gap:6px}
+.nyf-row{display:grid;grid-template-columns:78px 150px 1fr;gap:10px;align-items:baseline;background:#0e121b;border-radius:6px;padding:8px 12px;font-size:13px}
+.nyf-t{color:var(--fg3);font-family:'SF Mono',Consolas,monospace;font-size:12px}
+.nyf-who{color:#e3b341;font-weight:600}
+.nyf-who.buy{color:#3fb950}.nyf-who.exit{color:#58a6ff}
+@media(max-width:640px){.nyf-row{grid-template-columns:1fr}}
+</style>
+<div class="card full-row" id="nyseFloorCard" style="margin-top:10px;">
+  <div class="card-hd">
+    <h2>🏛️ NYSE Trading Floor Dialogue</h2>
+    <span class="tag" id="nyfBadge" style="background:var(--bg4);color:var(--fg3)">—</span>
+  </div>
+  <div class="nyf-sub" id="nyfSub">Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains discuss the next
+    stock buy every minute. When they agree the floor buys, and the Exit Desk sells for profit.</div>
+  <div class="nyf-sw">
+    <label class="nyf-switch"><input type="checkbox" id="nyfToggle" disabled><span class="nyf-slider"></span></label>
+    <span id="nyfStatus">Unavailable</span>
+  </div>
+  <div id="nyfFeed"></div>
+</div>
+
 <!-- ═══ BRAIN ROOM — TRADING FLOOR (terminal + command console) ═══ -->
 <div class="card full-row" style="margin-top:10px;">
   <div class="card-hd">
@@ -1557,6 +1590,7 @@ function render(s) {
   // counters (fmInstr/fmLessons/fmObs/fmTrain) fed from s.trading_floor
   // instead — see renderTradingFloor below.
   renderTradingFloor(s.trading_floor);
+  renderNyseFloor(s.nyse_floor);
   renderPmdt(s.profit_monitor_daytrade);
   renderBrainTrainingProgress(s.brain_suite);
   renderBrainSuite(s.brain_suite);
@@ -3617,6 +3651,54 @@ function renderDecisions(list) {
 }
 // ═══ end decision log ═══
 
+
+// ═══ NYSE Trading Floor Dialogue ═══
+let __nyfKey = '', __nyfSaving = false;
+function renderNyseFloor(f) {
+  const tg = document.getElementById('nyfToggle'), st = document.getElementById('nyfStatus');
+  if (!tg) return;
+  const on = f ? f.enabled : null;
+  if (!__nyfSaving) {
+    tg.checked = on === true; tg.disabled = on == null;
+    st.textContent = on == null ? (f && f.error ? 'Unavailable — ' + f.error : 'Unavailable') : (on ? 'BUYING ON' : 'BUYING OFF');
+  }
+  if (f && f.settings) {
+    const c = f.settings;
+    document.getElementById('nyfSub').textContent = 'Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains discuss the next ' +
+      'stock buy every minute. When they agree the floor buys $' + Number(c.dollars).toFixed(0) + ', and the Exit Desk sells for profit (momentum fade, +' +
+      Number(c.take_profit_pct).toFixed(1) + '% take profit, -' + Number(c.stop_loss_pct).toFixed(1) + '% stop, ' + c.time_cut_min + ' min cut).';
+    const open = Object.keys(f.open || {}).length;
+    document.getElementById('nyfBadge').textContent = open + '/' + c.max_open + ' open · today $' + Number(f.day_pnl || 0).toFixed(2);
+  }
+  const lines = (f && f.lines) || [];
+  const key = lines.length ? lines[lines.length - 1].t + ':' + lines.length + ':' + lines[lines.length - 1].text : '';
+  if (key === __nyfKey) return; __nyfKey = key;
+  const box = document.getElementById('nyfFeed');
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+  box.replaceChildren();
+  for (const l of lines.slice(-60)) {
+    const row = document.createElement('div'); row.className = 'nyf-row';
+    const t = document.createElement('span'); t.className = 'nyf-t';
+    t.textContent = new Date(l.t * 1000).toLocaleTimeString('en-US', {hour: '2-digit', minute: '2-digit', timeZone: 'America/New_York'});
+    const w = document.createElement('span'); w.className = 'nyf-who';
+    if (/Execution/.test(l.who) || /^BUY /.test(l.text)) w.classList.add('buy');
+    if (/Exit/.test(l.who)) w.classList.add('exit');
+    w.textContent = l.who;
+    const x = document.createElement('span'); x.textContent = l.text;
+    row.append(t, w, x); box.append(row);
+  }
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+document.addEventListener('DOMContentLoaded', () => {
+  const tg = document.getElementById('nyfToggle');
+  if (!tg) return;
+  tg.addEventListener('change', () => {
+    __nyfSaving = true;
+    document.getElementById('nyfStatus').textContent = 'Saving…';
+    send({type: 'nyse_floor_toggle', enabled: tg.checked});
+    setTimeout(() => { __nyfSaving = false; }, 2500);
+  });
+});
 </script>
 </body>
 </html>
