@@ -1369,7 +1369,7 @@ td.right, th.right { text-align: right; }
 // URL resolution priority (first non-empty wins):
 //   1. ?ws=ws://host:port         explicit URL override
 //   2. ?proxy=1                    same-origin /ws (Caddy reverse-proxy)
-//   3. default                     ws(s)://<hostname>:<wsPort||8764>
+//   3. default                     wss://<hostname>:8764 (page is https on 8765)
 //
 // Token auth (server: BOT_DASHBOARD_TOKEN env):
 //   • URL query   → ?token=abc
@@ -1398,20 +1398,14 @@ const WS = (() => {
     const qs  = tok ? `?token=${encodeURIComponent(tok)}` : '';
     const override = p.get('ws');
     if (override) return override + (override.includes('?') ? '' : qs);
-    const port = p.get('wsPort') || '8764';
+    const port = p.get('wsPort') || String(window.DASH_WS_PORT || 8764);
     if (p.get('proxy') === '1' && location.host) {
       const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
       return `${scheme}//${location.host}/ws${qs}`;
     }
-    // Page served by the bot over HTTPS: tunnel the websocket through the
-    // same encrypted host:port the page came from (browsers block plain
-    // ws:// from an https page, so it rides inside that TLS connection).
-    // HTTPS page: go through the page's own encrypted port; the server
-    // tunnels it to the unencrypted ws:// websocket on 8764.
-    if (location.protocol === 'https:' && location.host) {
-      return `wss://${location.host}${qs}`;
-    }
+    // Web page is on https 8765; the websocket lives ONLY on port 8764.
     const host   = location.hostname || '127.0.0.1';
+    if (location.protocol === 'https:') return `wss://${host}:${port}${qs}`;
     return `ws://${host}:${port}${qs}`;
   }
 

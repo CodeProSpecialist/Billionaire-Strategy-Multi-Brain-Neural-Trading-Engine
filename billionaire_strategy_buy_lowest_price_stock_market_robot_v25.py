@@ -24987,7 +24987,7 @@ class DashboardWSEngine:
         self._thread = threading.Thread(target=self._run, daemon=True,
                                         name='DashboardWSEngine')
         self._thread.start()
-        msg = f"[dashboard] starting WebSocket server on ws://{self.host}:{self.port}"
+        msg = f"[dashboard] starting: page https://{self.host}:{self.port}  websocket wss://{self.host}:{DASHBOARD_SOCKET_PORT}"
         print(msg); logging.info(msg.lstrip())
 
     def stop(self):
@@ -25019,21 +25019,21 @@ class DashboardWSEngine:
         # arrives on 8765 is tunneled to ws://127.0.0.1:8764, so the browser's
         # traffic rides inside 8765's encrypted connection while the websocket
         # server itself stays unencrypted.
+        # Port 8764 (DASHBOARD_SOCKET_PORT): the ONLY websocket (wss://, TLS).
+        # Port 8765 (self.port): the ONLY web page (https://), no websocket.
+        ssl_ctx = self._ssl_context()
         ws_server = await self._ws_mod.serve(
             self._client_handler, self.host, DASHBOARD_SOCKET_PORT,
             ping_interval=20, ping_timeout=20,
             max_size=self._MAX_MSG_BYTES,
+            ssl=ssl_ctx,
         )
-        server = await self._ws_mod.serve(
-            self._tunnel_handler, self.host, self.port,
-            ping_interval=20, ping_timeout=20,
-            max_size=self._MAX_MSG_BYTES,
-            process_request=self._http_page,
-            ssl=self._ssl_context(),
-        )
+        server = None
+        self._start_https_page_server(ssl_ctx)
         print(f"[dashboard] open https://<server-ip>:{self.port}/ in a browser "
-              f"(unencrypted websocket ws://:{DASHBOARD_SOCKET_PORT}, tunneled through {self.port})")
-        logging.info(f"[dashboard] listening on ws://{self.host}:{self.port}")
+              f"(websocket wss://<server-ip>:{DASHBOARD_SOCKET_PORT})")
+        logging.info(f"[dashboard] page https://{self.host}:{self.port}  "
+                     f"websocket wss://{self.host}:{DASHBOARD_SOCKET_PORT}")
         try:
             while not self._stop.is_set():
                 try:
@@ -25042,6 +25042,10 @@ class DashboardWSEngine:
                     logging.debug(f"[dashboard] broadcast tick: {e}")
                 await asyncio.sleep(DASHBOARD_BROADCAST_INTERVAL_SECS)
         finally:
+            h = getattr(self, '_httpd', None)
+            if h is not None:
+                try: h.shutdown(); h.server_close()
+                except Exception: pass
             for srv in (server, ws_server):
                 if srv is None: continue
                 srv.close()
@@ -25091,6 +25095,57 @@ class DashboardWSEngine:
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(cert, key)
         return ctx
+
+    # ---- HTTPS page server on port 8765 (page only, never a websocket) --
+    def _start_https_page_server(self, ssl_ctx):
+        import http.server, socketserver
+        owner = self
+
+        class _H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def _send(self, code, body, ctype, extra=()):
+                self.send_response(code)
+                self.send_header('Content-Type', ctype)
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-store')
+                for k, v in extra: self.send_header(k, v)
+                self.end_headers()
+                if self.command != 'HEAD':
+                    self.wfile.write(body)
+            def do_HEAD(self): self.do_GET()
+            def do_GET(self):
+                if not _dash_basic_auth_ok(self.headers.get('Authorization', '')):
+                    return self._send(401, b'Login required', 'text/plain',
+                        [('WWW-Authenticate', 'Basic realm="Trading Bot Dashboard", charset="UTF-8"')])
+                code, body = owner._page_bytes()
+                if code == 200:
+                    inject = ("<script>try{localStorage.setItem('dashToken',%r);"
+                              "window.DASH_WS_PORT=%d}catch(e){}</script>"
+                              % (_DASH_SESSION_TOKEN, DASHBOARD_SOCKET_PORT)).encode()
+                    i = body.lower().find(b'<head>')
+                    body = body[:i+6] + inject + body[i+6:] if i >= 0 else inject + body
+                    return self._send(200, body, 'text/html; charset=utf-8')
+                return self._send(code, body, 'text/plain')
+
+        class _S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+            def get_request(self):
+                sock, addr = self.socket.accept()
+                return ssl_ctx.wrap_socket(sock, server_side=True,
+                                           do_handshake_on_connect=False), addr
+            def process_request(self, request, client_address):
+                try: request.do_handshake()
+                except Exception:
+                    try: request.close()
+                    except Exception: pass
+                    return
+                super().process_request(request, client_address)
+
+        httpd = _S((self.host, self.port), _H)
+        self._httpd = httpd
+        threading.Thread(target=httpd.serve_forever, name='dash-https-8765',
+                         daemon=True).start()
 
     # ---- plain-HTTP page on the same port ------------------------------
     # A normal browser GET (no WebSocket upgrade) gets alpaca_dashboard_v25.html,
