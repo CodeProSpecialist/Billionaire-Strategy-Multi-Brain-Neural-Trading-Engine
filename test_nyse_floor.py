@@ -101,7 +101,7 @@ def test_floor_buys_when_brains_agree(tmp_path):
     b = FakeBroker(make_bars())
     f = floor(tmp_path, b)
     f.round()
-    assert len(b.orders) == 1 and b.orders[0][1] == nf.FLOOR_DOLLARS
+    assert len(b.orders) == 1 and b.orders[0][1] == f.dollars == 1.0
     assert "Floor Chair: BUY" in text(f) and "Execution Desk" in text(f)
 
 
@@ -197,3 +197,20 @@ def test_training_pipeline_writes_loadable_brains(tmp_path, monkeypatch):
     for cls in brains:
         b = cls()
         assert b.ready and 0.0 <= b.score(x) <= 1.0
+
+
+def test_order_amount_box_saves_and_validates(tmp_path):
+    b = FakeBroker(make_bars())
+    f = floor(tmp_path, b)
+    assert f.snapshot()["settings"]["dollars"] == 1.0
+    f.set_dollars(25.5)
+    for bad in (0.5, 20000, "abc"):
+        with pytest.raises(ValueError):
+            f.set_dollars(bad)
+    g = nf.NYSETradingFloor(b, lambda: ["AAPL"], state_path=tmp_path / "s.json")
+    assert g.dollars == 25.5
+    g.load_models = lambda: None
+    g.brains = {n: YesBrain() for n in nf.MODEL_NAMES}
+    g.buying = True
+    g.round()
+    assert b.orders == [("AAPL", 25.5)]

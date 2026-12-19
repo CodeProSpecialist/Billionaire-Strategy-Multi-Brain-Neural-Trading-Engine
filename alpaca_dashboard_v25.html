@@ -799,6 +799,13 @@ td.right, th.right { text-align: right; }
   <div class="nyf-sw">
     <label class="nyf-switch"><input type="checkbox" id="nyfToggle" disabled><span class="nyf-slider"></span></label>
     <span id="nyfStatus">Unavailable</span>
+    <span style="margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fg2)">
+      <label for="nyfDollars">Buy order $ per order</label>
+      <input class="inp" id="nyfDollars" type="number" step="0.01" min="1" max="10000" value="1.00"
+        style="width:90px" title="Dollar amount of each floor buy order (fractional shares). $1 minimum.">
+      <button class="btn btn-sm" id="nyfDollarsSave" style="background:var(--bg3);color:var(--fg);border:1px solid var(--border);padding:4px 10px;font-size:11px;cursor:pointer;border-radius:4px">Save</button>
+      <span id="nyfDollarsMsg" style="color:var(--fg3);min-width:60px"></span>
+    </span>
   </div>
   <div id="nyfFeed"></div>
 </div>
@@ -3653,7 +3660,7 @@ function renderDecisions(list) {
 
 
 // ═══ NYSE Trading Floor Dialogue ═══
-let __nyfKey = '', __nyfSaving = false;
+let __nyfKey = '', __nyfSaving = false, __nyfDollarsDirty = false;
 function renderNyseFloor(f) {
   const tg = document.getElementById('nyfToggle'), st = document.getElementById('nyfStatus');
   if (!tg) return;
@@ -3665,8 +3672,10 @@ function renderNyseFloor(f) {
   if (f && f.settings) {
     const c = f.settings;
     document.getElementById('nyfSub').textContent = 'Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains discuss the next ' +
-      'stock buy every minute. When they agree the floor buys $' + Number(c.dollars).toFixed(0) + ', and the Exit Desk sells for profit (momentum fade, +' +
+      'stock buy every minute. When they agree the floor buys $' + Number(c.dollars).toFixed(2) + ', and the Exit Desk sells for profit (momentum fade, +' +
       Number(c.take_profit_pct).toFixed(1) + '% take profit, -' + Number(c.stop_loss_pct).toFixed(1) + '% stop, ' + c.time_cut_min + ' min cut).';
+    const box$ = document.getElementById('nyfDollars');
+    if (box$ && document.activeElement !== box$ && !__nyfDollarsDirty) box$.value = Number(c.dollars).toFixed(2);
     const open = Object.keys(f.open || {}).length;
     document.getElementById('nyfBadge').textContent = open + '/' + c.max_open + ' open · today $' + Number(f.day_pnl || 0).toFixed(2);
   }
@@ -3692,6 +3701,16 @@ function renderNyseFloor(f) {
 document.addEventListener('DOMContentLoaded', () => {
   const tg = document.getElementById('nyfToggle');
   if (!tg) return;
+  const d = document.getElementById('nyfDollars'), msg = document.getElementById('nyfDollarsMsg');
+  d.addEventListener('input', () => { __nyfDollarsDirty = true; msg.textContent = ''; });
+  document.getElementById('nyfDollarsSave').addEventListener('click', () => {
+    const v = Math.round(parseFloat(d.value) * 100) / 100;
+    if (!(v >= 1 && v <= 10000)) { msg.textContent = '$1–$10,000'; msg.style.color = '#f85149'; return; }
+    send({type: 'nyse_floor_dollars', dollars: v});
+    d.value = v.toFixed(2); __nyfDollarsDirty = false;
+    msg.textContent = 'Saved'; msg.style.color = '#3fb950';
+    setTimeout(() => { msg.textContent = ''; }, 3000);
+  });
   tg.addEventListener('change', () => {
     __nyfSaving = true;
     document.getElementById('nyfStatus').textContent = 'Saving…';

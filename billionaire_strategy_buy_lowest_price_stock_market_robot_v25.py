@@ -25203,6 +25203,18 @@ class DashboardWSEngine:
             except Exception as e:
                 logging.error('[nyse floor] toggle failed: %s', e)
 
+        # ---- NYSE Trading Floor dollar amount per buy order ----
+        elif cmd == 'nyse_floor_dollars':
+            try:
+                if NYSE_FLOOR is not None:
+                    NYSE_FLOOR.set_dollars(msg.get('dollars'))
+            except Exception as e:
+                logging.error('[nyse floor] order amount not saved: %s', e)
+                try:
+                    NYSE_FLOOR.say('Floor Chair', f'Order amount not saved: {e}')
+                except Exception:
+                    pass
+
         # ---- Brain Room — Trading Floor commands ----
         elif cmd == 'floor_clear':
             floor_clear()

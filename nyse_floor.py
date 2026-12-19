@@ -45,7 +45,8 @@ def _env(name, default):
         return default
 
 
-FLOOR_DOLLARS = _env("NYSE_FLOOR_DOLLARS", 100.0)       # per buy (fractional shares)
+FLOOR_DOLLARS = _env("NYSE_FLOOR_DOLLARS", 1.0)         # default per buy; the dashboard box overrides it
+MIN_DOLLARS, MAX_DOLLARS = 1.0, 10000.0              # Alpaca fractional orders start at $1
 MAX_OPEN = _env("NYSE_FLOOR_MAX_OPEN", 3)
 MAX_DAILY_LOSS = _env("NYSE_FLOOR_MAX_DAILY_LOSS", 50.0)
 CASH_RESERVE = _env("NYSE_FLOOR_CASH_RESERVE", 25.0)
@@ -188,6 +189,10 @@ class NYSETradingFloor:
         self.market_open = None
         st = self._load_state()
         self.buying = bool(st.get("buying", False))
+        try:
+            self.dollars = min(max(float(st.get("dollars", FLOOR_DOLLARS)), MIN_DOLLARS), MAX_DOLLARS)
+        except (TypeError, ValueError):
+            self.dollars = FLOOR_DOLLARS
         self.open = st.get("open", {})          # symbol -> {t, avg, qty, peak}
         self._thread = None
         self.say("Floor Chair", "NYSE trading floor open. Brains take their seats. "
@@ -203,7 +208,7 @@ class NYSETradingFloor:
     def _save_state(self):
         try:
             tmp = self.state_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"buying": self.buying, "open": self.open}))
+            tmp.write_text(json.dumps({"buying": self.buying, "dollars": self.dollars, "open": self.open}))
             os.replace(tmp, self.state_path)
         except OSError as exc:
             LOG.warning("floor state not saved: %s", exc)
@@ -221,12 +226,23 @@ class NYSETradingFloor:
                  "Buying switched OFF from the dashboard. Exit Desk still manages open positions.")
         return self.buying
 
+    def set_dollars(self, value):
+        """Dollar amount per floor buy order, from the dashboard box ($1 to $10,000)."""
+        v = round(float(value), 2)
+        if not (MIN_DOLLARS <= v <= MAX_DOLLARS):
+            raise ValueError(f"order amount must be ${MIN_DOLLARS:.0f} to ${MAX_DOLLARS:,.0f}")
+        with self.lock:
+            self.dollars = v
+            self._save_state()
+        self.say("Floor Chair", f"Buy order amount set to ${v:,.2f} per order from the dashboard.")
+        return v
+
     def snapshot(self):
         with self.lock:
             return {"enabled": self.buying, "lines": list(self.lines), "open": dict(self.open),
                     "day_pnl": round(self.day_pnl, 2), "engine": ml.native().why,
                     "models": {n: (b is not None and bool(b.meta.get("useful"))) for n, b in self.brains.items()},
-                    "settings": {"dollars": FLOOR_DOLLARS, "take_profit_pct": TAKE_PROFIT * 100,
+                    "settings": {"dollars": self.dollars, "take_profit_pct": TAKE_PROFIT * 100,
                                  "stop_loss_pct": STOP_LOSS * 100, "time_cut_min": TIME_CUT // 60,
                                  "max_open": MAX_OPEN}}
 
@@ -344,9 +360,9 @@ class NYSETradingFloor:
             return self.say("Floor Chair", f"{sym} has the votes but risk says no. WAIT.")
         if not self.buying:
             return self.say("Floor Chair", f"{sym} gets a BUY vote, but floor buying is switched OFF on the dashboard.")
-        self.say("Floor Chair", f"BUY {sym}: {n_yes}/{len(votes)} brains agree. Sending ${FLOOR_DOLLARS:.2f} order.")
+        self.say("Floor Chair", f"BUY {sym}: {n_yes}/{len(votes)} brains agree. Sending ${self.dollars:,.2f} order.")
         try:
-            done, line = self.broker.buy_notional(sym, FLOOR_DOLLARS)
+            done, line = self.broker.buy_notional(sym, self.dollars)
         except Exception as exc:
             done, line = False, str(exc)[:200]
         if done:
@@ -375,7 +391,7 @@ class NYSETradingFloor:
             return False, (f"Pattern-day-trader guard: {acct['daytrade_count']} day trades in 5 days with equity "
                            f"${acct['equity']:,.0f} (< $25,000). A same-day exit would be a 4th.")
         room = min(acct["cash"], acct["buying_power"]) - CASH_RESERVE
-        if room < FLOOR_DOLLARS:
+        if room < self.dollars:
             return False, f"Cash ${acct['cash']:,.2f} leaves no room above the ${CASH_RESERVE:.0f} reserve."
         return True, (f"Approved: cash ${acct['cash']:,.2f}, floor positions {len(self.open)}/{MAX_OPEN}, "
                       f"today ${self.day_pnl:+.2f}.")
