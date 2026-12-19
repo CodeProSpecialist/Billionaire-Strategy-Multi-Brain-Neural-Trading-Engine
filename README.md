@@ -6,6 +6,8 @@ Every buy order has to survive a committee. A timing brain scores it, a day-trad
 
 Beside it runs a second desk, the **NYSE Trading Floor**: once a minute a Momentum Brain, an Order Book Brain and three machine-learning brains (XGBoost, TensorFlow, scikit-learn) argue out loud about the next stock buy on the dashboard, a Risk Manager can veto it, and an Exit Desk sells it for profit.
 
+> ⚠️ **Trade at your own risk, or use paper trading only without real money.** The developer is not liable for any loss of investment. See the [Risk Disclaimer](#-risk-disclaimer).
+
 ![Dashboard overview](docs/images/00-dashboard-overview.png)
 
 <sub>*Screenshots throughout this README are captured from the real `alpaca_dashboard_v25.html` running against a simulated market feed. The layout, indicators, and computed values are genuine; the account balances, symbols, and P&L are sample data, not a trading record.*</sub>
@@ -687,6 +689,16 @@ The constants live near the top of the `.py` file; the dashboard-editable ones a
 
 ## ⚠️ Risk Disclaimer
 
+> ### 🛑 Trade at your own risk — or paper trade only
+>
+> - **Trade at your own risk.** Every trade this robot places is your decision and your responsibility.
+> - **If you are not in a position to risk real money, use paper trading only** (`APCA_API_BASE_URL="https://paper-api.alpaca.markets"`). Paper trading uses no real money.
+> - **The developer is not liable for any loss of investment**, lost profits, or any other financial loss or damage from using this software.
+> - **No guarantee of profit.** You can lose some or all of the money you trade with.
+> - **Not financial advice.** Nothing in this software or README is investment advice.
+>
+> **By running this robot with real money you accept all of these risks yourself. If you do not accept them, use paper trading only, without real money.**
+
 This software is not affiliated with or endorsed by Alpaca Securities, LLC.
 
 Automated trading involves substantial financial risk. Past performance, backtest results, machine-learning predictions, technical indicators, or historical expectancy **do not guarantee future results**.
@@ -699,7 +711,7 @@ Backtests are approximations and cannot reproduce every aspect of live execution
 
 This software is provided on an "as-is" and "use-at-your-own-risk" basis without guarantees of profitability or uninterrupted operation. The developer is not responsible for financial losses or damages resulting from use of the software, to the fullest extent permitted by law.
 
-**Trade with discipline. Protect capital first.**
+**Trade at your own risk, or use paper-only trading without real money.**
 
 ---
 
