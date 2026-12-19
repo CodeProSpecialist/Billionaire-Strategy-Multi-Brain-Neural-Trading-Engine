@@ -1400,12 +1400,17 @@ const WS = (() => {
     if (override) return override + (override.includes('?') ? '' : qs);
     const port = p.get('wsPort') || '8765';
     if (p.get('proxy') === '1' && location.host) {
-      const scheme = 'ws:';  // unencrypted websocket only
+      const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
       return `${scheme}//${location.host}/ws${qs}`;
     }
+    // Page served by the bot over HTTPS: tunnel the websocket through the
+    // same encrypted host:port the page came from (browsers block plain
+    // ws:// from an https page, so it rides inside that TLS connection).
+    if (location.protocol === 'https:' && location.host) {
+      return `wss://${location.host}${qs}`;
+    }
     const host   = location.hostname || '127.0.0.1';
-    const scheme = 'ws:';  // unencrypted websocket only
-    return `${scheme}//${host}:${port}${qs}`;
+    return `ws://${host}:${port}${qs}`;
   }
 
   let sock = null, retryTimer = null, connectTimer = null, currentUrl = '';

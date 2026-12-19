@@ -25018,9 +25018,11 @@ class DashboardWSEngine:
             ping_interval=20, ping_timeout=20,
             max_size=self._MAX_MSG_BYTES,
             process_request=self._http_page,
-            # Plain ws:// / http:// — no TLS (encrypted websocket disabled).
+            # HTTPS page + websocket share ONE TLS port: the ws frames ride
+            # inside the server's encrypted connection on the same port.
+            ssl=self._ssl_context(),
         )
-        print(f"[dashboard] open http://<server-ip>:{self.port}/ in a browser")
+        print(f"[dashboard] open https://<server-ip>:{self.port}/ in a browser")
         logging.info(f"[dashboard] listening on ws://{self.host}:{self.port}")
         try:
             while not self._stop.is_set():

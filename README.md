@@ -172,7 +172,7 @@ xdg-open alpaca_dashboard_v25.html
 If the dashboard is on another machine, or you changed the port:
 
 ```
-http://SERVER_IP:8765/          # bot serves the page itself over plain HTTP — remote access
+https://SERVER_IP:8765/         # bot serves the page over HTTPS; websocket tunnels through the same port — remote access
 alpaca_dashboard_v25.html?ws=ws://192.168.1.40:8765
 alpaca_dashboard_v25.html?wsPort=8765&token=YOUR_TOKEN
 ```
