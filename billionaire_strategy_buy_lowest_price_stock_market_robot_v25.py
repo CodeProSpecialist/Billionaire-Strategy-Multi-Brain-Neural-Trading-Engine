@@ -10002,22 +10002,51 @@ _DASH_HASH = None          # {'salt': hex, 'hash': hex, 'n':, 'r':, 'p':}
 _DASH_GOOD_HEADERS = {}    # sha256 of verified Authorization headers -> time verified
 _DASH_LOGIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dashboard_login.json')
 
-def _dash_hash_password(password, salt=None, n=2**15, r=8, p=1):
-    """scrypt (memory-hard, salted) password hash. The password itself is never stored."""
+_DASH_PBKDF2_ROUNDS = 600_000
+
+def _dash_hash_password(password, salt=None, rounds=_DASH_PBKDF2_ROUNDS):
+    """PBKDF2-SHA256, 600,000 rounds, random 16-byte salt. The password itself is never stored."""
     import hashlib
     salt = salt or os.urandom(16)
-    h = hashlib.scrypt(password.encode('utf-8'), salt=salt, n=n, r=r, p=p,
-                       maxmem=128 * 1024 * 1024, dklen=32)
-    return {'salt': salt.hex(), 'hash': h.hex(), 'n': n, 'r': r, 'p': p}
+    h = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, int(rounds), dklen=32)
+    return {'algo': 'pbkdf2_sha256', 'rounds': int(rounds), 'salt': salt.hex(), 'hash': h.hex()}
 
 def _dash_check_password(password, rec):
-    import hmac
+    """Checks PBKDF2 records, and older scrypt records (re-saved as PBKDF2 after a good login)."""
+    import hmac, hashlib
     try:
-        got = _dash_hash_password(password, bytes.fromhex(rec['salt']),
-                                  int(rec['n']), int(rec['r']), int(rec['p']))
-        return hmac.compare_digest(got['hash'], rec['hash'])
+        if len(password) > 1024:
+            return False
+        if rec.get('algo') == 'pbkdf2_sha256':
+            got = _dash_hash_password(password, bytes.fromhex(rec['salt']), rec['rounds'])['hash']
+        else:
+            got = hashlib.scrypt(password.encode('utf-8'), salt=bytes.fromhex(rec['salt']),
+                                 n=int(rec['n']), r=int(rec['r']), p=int(rec['p']),
+                                 maxmem=128 * 1024 * 1024, dklen=32).hex()
+        ok = hmac.compare_digest(got, rec['hash'])
+        if ok and (rec.get('algo') != 'pbkdf2_sha256' or int(rec['rounds']) < _DASH_PBKDF2_ROUNDS):
+            _dash_upgrade_saved_hash(password)
+        return ok
     except Exception:
         return False
+
+def _dash_save_login(user, rec):
+    fd = os.open(_DASH_LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as fh:
+        json.dump({'user': user, **rec}, fh, indent=2)
+    try: os.chmod(_DASH_LOGIN_FILE, 0o600)
+    except Exception: pass
+
+def _dash_upgrade_saved_hash(password):
+    """Re-save an old scrypt / weaker login as PBKDF2 600,000 rounds."""
+    global _DASH_HASH
+    try:
+        new = _dash_hash_password(password)
+        if os.path.exists(_DASH_LOGIN_FILE):
+            _dash_save_login(_DASH_USER, new)
+        _DASH_HASH = new
+    except Exception as e:
+        logging.warning(f"[dashboard] could not upgrade saved login hash: {e}")
 
 def _prompt_dashboard_login():
     """Load the saved dashboard login, or ask for one and save it hashed.
@@ -10038,7 +10067,7 @@ def _prompt_dashboard_login():
             with open(_DASH_LOGIN_FILE) as fh:
                 rec = json.load(fh)
             _DASH_USER = rec['user']
-            _DASH_HASH = {k: rec[k] for k in ('salt', 'hash', 'n', 'r', 'p')}
+            _DASH_HASH = {k: v for k, v in rec.items() if k != 'user'}
             print(f"[dashboard] using saved website login (user: {_DASH_USER}) "
                   f"— run with --reset-dashboard-login to change it")
             return True
@@ -10061,12 +10090,8 @@ def _prompt_dashboard_login():
         break
     _DASH_USER, _DASH_HASH = u, _dash_hash_password(p1)
     try:
-        fd = os.open(_DASH_LOGIN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, 'w') as fh:
-            json.dump({'user': u, **_DASH_HASH, 'algo': 'scrypt'}, fh, indent=2)
-        try: os.chmod(_DASH_LOGIN_FILE, 0o600)
-        except Exception: pass
-        print(f"[dashboard] login saved as scrypt hash in {_DASH_LOGIN_FILE} "
+        _dash_save_login(u, _DASH_HASH)
+        print(f"[dashboard] login saved as PBKDF2 (600,000 rounds) hash in {_DASH_LOGIN_FILE} "
               f"— you won't be asked again after reboot\n")
     except Exception as e:
         print(f"[dashboard] login set for this run but could not be saved: {e}\n")
@@ -10075,7 +10100,7 @@ def _prompt_dashboard_login():
 # Brute-force / DoS guard for the dashboard (web_guard.py next to this file):
 # 5 wrong passwords locks an address 15 min, each repeat lockout doubles (max 24 h);
 # 10 wrong passwords for the user from any mix of addresses locks all but addresses
-# that signed in before; only a few slow scrypt checks may run at once.
+# that signed in before; only a few slow password-hash checks may run at once.
 from web_guard import harden_tls as _harden_tls, WebGuard as _WebGuard, GuardedServerMixin as _GuardedServerMixin, \
     GuardedHandlerMixin as _GuardedHandlerMixin
 _DASH_GUARD = _WebGuard()
@@ -10093,7 +10118,7 @@ def _dash_basic_auth_ok(header_value, ip=None):
     key = hashlib.sha256(hv.encode()).hexdigest()
     seen = _DASH_GOOD_HEADERS.get(key) if isinstance(_DASH_GOOD_HEADERS, dict) else None
     if seen and time.time() - seen < _DASH_LOGIN_HOURS * 3600:
-        return True                        # skip slow scrypt on every page load
+        return True                        # skip slow PBKDF2 on every page load
     ip = ip or '?'
     try:
         scheme, _, b64 = hv.partition(' ')
@@ -10103,7 +10128,7 @@ def _dash_basic_auth_ok(header_value, ip=None):
     except Exception:
         return False
     if _DASH_GUARD.login_locked(ip, u):
-        return False                       # locked: don't even run scrypt
+        return False                       # locked: don't even run the hash
     with _DASH_GUARD.hash_slot() as slot:
         if not slot:
             return False
