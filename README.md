@@ -776,3 +776,13 @@ To trust it on a device:
 To use a certificate file of your own instead of either option, set
 `BOT_DASHBOARD_CERT` and `BOT_DASHBOARD_KEY`. The website login is required
 with every option.
+
+## Web server security (web_guard.py)
+
+The dashboard web server is hardened against password guessing and denial-of-service attacks by `web_guard.py` (standard library only):
+
+- **HTTPS:** TLS 1.3 only (AES-256-GCM / ChaCha20-Poly1305, forward secret), the strongest version Safari, Firefox and Chrome all support. If an old device cannot connect, run with `WEB_GUARD_ALLOW_TLS12=1` to also allow TLS 1.2 (ECDHE + AEAD ciphers only). Every server can share the same certificate on the same IP.
+- **Password lockout:** 5 wrong passwords lock an IP for 15 minutes; each repeat lockout doubles, up to 24 hours. 10 wrong passwords for an account from any mix of IPs lock that account too, except for IPs that have signed in before, so an attacker cannot lock you out. Only a few slow password hashes run at once, so a flood of sign-in attempts cannot max out the CPU.
+- **Denial of service:** at most 128 open connections and 24 per IP, a per-IP request rate limit (429 responses, and a 10-minute ban for IPs that keep flooding), the TLS handshake in a worker thread with a 10 s timeout (one silent client cannot freeze the server), socket timeouts against slowloris, and oversized or negative request bodies refused with 413.
+- **Headers:** HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy, Permissions-Policy, and a CSP that blocks framing and plugins.
+- **Sessions:** a good login stays signed in for 168 hours (7 days).

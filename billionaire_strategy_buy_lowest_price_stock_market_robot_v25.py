@@ -9999,7 +9999,7 @@ _DASHBOARD_TOKEN = os.environ.get('BOT_DASHBOARD_TOKEN', '').strip() or None
 import secrets as _dash_secrets
 _DASH_USER = None
 _DASH_HASH = None          # {'salt': hex, 'hash': hex, 'n':, 'r':, 'p':}
-_DASH_GOOD_HEADERS = set() # sha256 of Authorization headers already verified
+_DASH_GOOD_HEADERS = {}    # sha256 of verified Authorization headers -> time verified
 _DASH_LOGIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dashboard_login.json')
 
 def _dash_hash_password(password, salt=None, n=2**15, r=8, p=1):
@@ -10072,14 +10072,29 @@ def _prompt_dashboard_login():
         print(f"[dashboard] login set for this run but could not be saved: {e}\n")
     return True
 
-def _dash_basic_auth_ok(header_value):
+# Brute-force / DoS guard for the dashboard (web_guard.py next to this file):
+# 5 wrong passwords locks an address 15 min, each repeat lockout doubles (max 24 h);
+# 10 wrong passwords for the user from any mix of addresses locks all but addresses
+# that signed in before; only a few slow scrypt checks may run at once.
+from web_guard import harden_tls as _harden_tls, WebGuard as _WebGuard, GuardedServerMixin as _GuardedServerMixin, \
+    GuardedHandlerMixin as _GuardedHandlerMixin
+_DASH_GUARD = _WebGuard()
+_DASH_LOGIN_HOURS = 168      # a good login is remembered for 168 hours (7 days)
+
+def _dash_basic_auth_ok(header_value, ip=None):
     import base64, hmac, hashlib
     if not _DASH_USER or not _DASH_HASH:
         return False
     hv = str(header_value or '')
+    if not hv:
+        return False                       # no attempt yet: not a failure
+    if len(hv) > 2048:
+        return False
     key = hashlib.sha256(hv.encode()).hexdigest()
-    if key in _DASH_GOOD_HEADERS:          # skip slow scrypt on every page load
-        return True
+    seen = _DASH_GOOD_HEADERS.get(key) if isinstance(_DASH_GOOD_HEADERS, dict) else None
+    if seen and time.time() - seen < _DASH_LOGIN_HOURS * 3600:
+        return True                        # skip slow scrypt on every page load
+    ip = ip or '?'
     try:
         scheme, _, b64 = hv.partition(' ')
         if scheme.lower() != 'basic':
@@ -10087,9 +10102,19 @@ def _dash_basic_auth_ok(header_value):
         u, _, p = base64.b64decode(b64.strip()).decode('utf-8').partition(':')
     except Exception:
         return False
-    ok = hmac.compare_digest(u.encode(), _DASH_USER.encode()) & _dash_check_password(p, _DASH_HASH)
+    if _DASH_GUARD.login_locked(ip, u):
+        return False                       # locked: don't even run scrypt
+    with _DASH_GUARD.hash_slot() as slot:
+        if not slot:
+            return False
+        ok = hmac.compare_digest(u.encode(), _DASH_USER.encode()) & _dash_check_password(p, _DASH_HASH)
     if ok:
-        _DASH_GOOD_HEADERS.add(key)
+        if len(_DASH_GOOD_HEADERS) > 1000:
+            _DASH_GOOD_HEADERS.clear()
+        _DASH_GOOD_HEADERS[key] = time.time()
+        _DASH_GUARD.login_ok(ip, u)
+    else:
+        _DASH_GUARD.login_failed(ip, u)
     return ok
 
 if _DASHBOARD_TOKEN:
@@ -25307,7 +25332,7 @@ class DashboardWSEngine:
         if fp:
             print(f"[dashboard] certificate SHA-256 fingerprint: {fp}")
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2   # 1.0/1.1 are broken
+        _harden_tls(ctx)   # TLS 1.3 only (web_guard.harden_tls)
         ctx.load_cert_chain(cert, key)
         if env_cert and env_key:
             cls._start_cert_reload(ctx, cert, key)
@@ -25503,7 +25528,9 @@ Only install it if this fingerprint matches the one printed in the robot's termi
         import http.server, socketserver
         owner = self
 
-        class _H(http.server.BaseHTTPRequestHandler):
+        class _H(_GuardedHandlerMixin, http.server.BaseHTTPRequestHandler):
+            max_body = owner._MAX_MSG_BYTES
+            guard_https = True
             def log_message(self, *a): pass
             def _send(self, code, body, ctype, extra=()):
                 self.send_response(code)
@@ -25516,7 +25543,7 @@ Only install it if this fingerprint matches the one printed in the robot's termi
                     self.wfile.write(body)
             def do_HEAD(self): self.do_GET()
             def _authed(self):
-                if _dash_basic_auth_ok(self.headers.get('Authorization', '')):
+                if _dash_basic_auth_ok(self.headers.get('Authorization', ''), self.client_address[0]):
                     return True
                 self._send(401, b'Login required', 'text/plain',
                     [('WWW-Authenticate', 'Basic realm="Trading Bot Dashboard", charset="UTF-8"')])
@@ -25527,7 +25554,7 @@ Only install it if this fingerprint matches the one printed in the robot's termi
                     return self._send(404, b'not found', 'text/plain')
                 if not self._authed(): return
                 try:
-                    n = min(int(self.headers.get('Content-Length') or 0), owner._MAX_MSG_BYTES)
+                    n = max(0, min(int(self.headers.get('Content-Length') or 0), owner._MAX_MSG_BYTES))
                     msg = json.loads(self.rfile.read(n).decode('utf-8', 'replace') or '{}')
                     if not isinstance(msg, dict): raise ValueError('not an object')
                     with owner._cmd_lock:
@@ -25557,20 +25584,14 @@ Only install it if this fingerprint matches the one printed in the robot's termi
                     return self._send(200, body, 'text/html; charset=utf-8')
                 return self._send(code, body, 'text/plain')
 
-        class _S(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        # web_guard: TLS handshake in the worker thread with a 10 s timeout
+        # (it used to run in the accept thread with none, so one silent
+        # client froze the page), connection caps, per-IP rate limit + bans.
+        class _S(_GuardedServerMixin, socketserver.ThreadingMixIn, http.server.HTTPServer):
             daemon_threads = True
             allow_reuse_address = True
-            def get_request(self):
-                sock, addr = self.socket.accept()
-                return ssl_ctx.wrap_socket(sock, server_side=True,
-                                           do_handshake_on_connect=False), addr
-            def process_request(self, request, client_address):
-                try: request.do_handshake()
-                except Exception:
-                    try: request.close()
-                    except Exception: pass
-                    return
-                super().process_request(request, client_address)
+            ssl_context = ssl_ctx
+            guard = _DASH_GUARD
 
         httpd = _S((self.host, self.port), _H)
         self._httpd = httpd
