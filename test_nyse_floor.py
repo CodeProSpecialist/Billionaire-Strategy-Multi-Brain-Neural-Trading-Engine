@@ -468,15 +468,40 @@ def test_stop_is_one_percent_and_old_saved_choice_is_kept(tmp_path):
     assert nf.NYSETradingFloor(b, lambda: [], state_path=tmp_path / "old.json").sw["stop"] is False
 
 
-@pytest.mark.parametrize("gain,sold", [(0.01, True), (0.009, False)])
-def test_green_wave_captures_one_cent_or_more(tmp_path, monkeypatch, gain, sold):
+@pytest.mark.parametrize("gain,sold", [(0.01, True), (0.009, False), (-0.4, False)])
+@pytest.mark.parametrize("mode", [1, 2])
+def test_climax_captures_one_cent_or_more(tmp_path, monkeypatch, gain, sold, mode):
     import macd_climax as mc
-    monkeypatch.setattr(mc, "climax_reached", lambda *a, sell_current=False: (sell_current, "climax", 1))
+    monkeypatch.setattr(mc, "climax_reached", lambda *a, sell_current=False: (True, "climax", 1))
     b = FakeBroker(make_bars())
     b.quote = (0, 0, 0, 0)
     b.held["AAPL"] = {"qty": 0.5, "avg": 100.0, "price": 100.0 + gain * 2}
-    f = floor(tmp_path, b, climax=1)
+    f = floor(tmp_path, b, climax=mode)
     f.open["AAPL"] = {"t": NOON, "avg": None, "qty": None, "peak": 0.0, "dollars": 50.0}
     b.b = [(NOON - 60 * (200 - i), 100, 100, 100.0, 1.0) for i in range(200)]
     f.exits()
     assert bool(b.sold) == sold
+
+
+@pytest.mark.parametrize("bought_in,mode", [("red", 1), ("red", 2), ("green", 1)])
+def test_losing_climax_waits_for_a_profitable_one(tmp_path, bought_in, mode):
+    """Entry above every price until the market steps up: no sale at the losing climaxes,
+    then a sale in a later green wave, at its climax and not merely when the price recovers."""
+    import macd_climax as mc
+    bars = [(t, h + d, l + d, c + d, v) for (t, h, l, c, v), d in zip(wave(400), [max(0, k - 230) * .05 for k in range(400)])]
+    h = mc.histogram([x[3] for x in bars])
+    i = next(k for k in range(100, 200) if (h[k] > 0) == (h[k - 1] > 0) == (bought_in == "green") and h[k] > h[k - 1])
+    b = FakeBroker(bars)
+    b.quote = (0, 0, 0, 0)
+    f = floor(tmp_path, b, climax=mode)
+    f.sw["stop"] = False
+    b.held["AAPL"] = {"qty": 1.0, "avg": 103.0, "price": bars[i][3]}
+    f.open["AAPL"] = {"t": bars[i][0], "avg": None, "qty": None, "peak": 0.0, "dollars": 103.0}
+    for k in range(i + 1, len(bars)):
+        f.now = lambda t=bars[k][0]: t
+        b.b, b.held["AAPL"]["price"] = bars[:k + 1], bars[k][3]
+        f.exits()
+        if b.sold:
+            break
+    assert b.sold and bars[k][3] >= 103.01 and 0 < h[k] < max(h[k - 12:k])
+    assert "waiting for the next one" in text(f)

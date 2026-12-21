@@ -903,8 +903,9 @@ _markView();
       Selling is never limited by these hours.</p>
     <h3>How the floor sells</h3>
     <p>With a climax switch ON, floor-bought positions are sold only at a MACD green-bar climax (top of the green
-      histogram swing, before the next red trough), at a profit or a loss. Bought mid green wave? That wave is skipped,
-      unless "Sell during current green wave" is ON: then its climax is sold once the position is up $0.01 or more. Only one climax switch
+      histogram swing, before the next red trough), and only with $0.01 or more of profit;
+      without it the floor waits for the next climax. Bought mid green wave? That wave is skipped,
+      unless "Sell during current green wave" is ON: then it is the wave we sell profit at. Only one climax switch
       can be ON. Near the peak the floor switches to 5-second candles. The 1% stop loss works only while a climax
       switch is ON. With both climax switches OFF the floor uses its percent take profit, stop, momentum fade and time cut.
       The robot's 3:45 PM closing sweep and SELL ALL always apply.</p>

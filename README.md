@@ -527,13 +527,13 @@ The same stock strategy and rules as the Kalshi metals robot. All are saved in `
 | Switch | Starts | What it does |
 |---|---|---|
 | **Buying hours 10:00 AM – 3:15 PM Eastern** | ON | The floor buys only in these hours, on NYSE market days (`pandas_market_calendars`: holidays skipped, stops early on half days). OFF: from 5 minutes after the open until 20 minutes before the close. Never limits selling |
-| **1st MACD climax** | ON | Sell at the top of the first MACD green-bar wave after the buy, at a profit or a loss |
-| **2nd MACD climax** | OFF | Sell at the second wave instead. Only one climax switch can be ON |
+| **1st MACD climax** | ON | Sell at the top of the first MACD green-bar wave after the buy, with **$0.01 or more** of profit on the position. Under $0.01, wait for the next climax |
+| **2nd MACD climax** | OFF | Sell at the second wave instead, same $0.01 minimum. Only one climax switch can be ON |
 | **1% stop loss** | ON | Sell 1% under the entry price. Works only while a climax switch is ON |
-| **Sell during current green wave** | ON | Bought mid green wave: sell at that wave's climax if the position is up **$0.01 or more** in total. OFF: skip that wave |
+| **Sell during current green wave** | ON | Bought mid green wave: that wave counts as the first one. OFF: skip that wave |
 | **Buy only at rock bottom** | OFF | Bank BUY votes and buy in the middle of the next MACD red trough |
 
-The climax is read on 1-minute bars; while the histogram is green the Exit Desk also checks 5-second candles every 5 seconds. With a climax switch ON there is no time cut, so a floor position can be held for hours. The main strategy's own profit monitor and stops leave floor positions to the Exit Desk, but the 3:45 PM closing sweep, the stale-position exit and **SELL ALL** still apply. If the Exit Desk stops checking for 90 seconds, the main strategy's exits take over.
+The climax is read on 1-minute bars; while the histogram is green the Exit Desk also checks 5-second candles every 5 seconds. With a climax switch ON there is no time cut, so a floor position can be held for hours, and with the stop loss OFF a losing one has no floor exit at all. The main strategy's own profit monitor and stops leave floor positions to the Exit Desk, but the 3:45 PM closing sweep, the stale-position exit and **SELL ALL** still apply. If the Exit Desk stops checking for 90 seconds, the main strategy's exits take over.
 
 These hours apply to the NYSE Trading Floor. The main strategy keeps its own 10:30–11:30 AM [deployment window](#primary-deployment-one-hour-buy-window).
 

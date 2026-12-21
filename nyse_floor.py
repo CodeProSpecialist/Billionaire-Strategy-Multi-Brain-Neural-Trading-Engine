@@ -73,7 +73,7 @@ MAX_SPREAD = 0.003         # 0.30% of price
 OPEN_WAIT, CLOSE_STOP = 5, 20   # minutes after the open / before the close with no new buys
 BUY_START, BUY_END = (10, 0), (15, 15)   # Eastern; "Buying hours" switch
 CLIMAX_STOP = 0.01         # 1% stop loss, only while a MACD climax switch is ON
-MIN_PROFIT = 0.01          # dollars on the whole position: the least a green-wave climax sells for
+MIN_PROFIT = 0.01          # dollars on the whole position: the least a MACD climax sells for
 BANK_TTL = 4 * 3600        # a banked BUY vote waits up to 4 hours for its red trough
 BARS_EVERY = 20            # seconds between 1-minute bar refreshes for held / banked stocks
 SWITCH_DEFAULTS = {"buy_hours": True, "climax_mode": 1, "stop": True, "green_wave": True, "rock_bottom": False}
@@ -381,7 +381,7 @@ class NYSETradingFloor:
 
     def exit_rule_text(self):
         if self.sw["climax_mode"]:
-            return (f"MACD climax #{self.sw['climax_mode']}" + (", 1% stop loss" if self.sw["stop"] else ", no stop loss"))
+            return (f"MACD climax #{self.sw['climax_mode']} at ${MIN_PROFIT:.2f}+ profit" + (", 1% stop loss" if self.sw["stop"] else ", no stop loss"))
         return f"momentum fade, +{TAKE_PROFIT:.1%} take profit, -{STOP_LOSS:.1%} stop, {TIME_CUT // 60} min cut"
 
     def hours_ok(self):
@@ -732,13 +732,21 @@ class NYSETradingFloor:
                 live = macd_climax.live_closes([(t, 0, 0, 0, p) for t, p in self.broker.prints(sym)], now)
             except Exception as exc:
                 LOG.debug("5 s candles %s: %s", sym, exc)
-        bought = max(rec["t"], bars[0][0])     # held longer than the bar history: count from its start
-        cur, mode = self.sw["green_wave"], self.sw["climax_mode"]
-        go, why, _ = macd_climax.climax_reached(bars, bought, mode, live, sell_current=cur)
-        if go and cur and (self._sell_price(sym, pos["price"]) - pos["avg"]) * pos["qty"] < MIN_PROFIT - 1e-9:
-            # Under $0.01 profit at the current wave's climax: skip that wave, as if the switch were OFF.
-            go, why, _ = macd_climax.climax_reached(bars, bought, mode, live)
-        return f"{why}, {pct:+.2%}" if go else None
+        # Count waves from the buy, or from the red trough after a climax that had no profit.
+        since = max(rec.get("wait") or rec["t"], bars[0][0])      # (or from the start of the bar history)
+        mode = 1 if rec.get("wait") else self.sw["climax_mode"]
+        go, why, _ = macd_climax.climax_reached(bars, since, mode, live, sell_current=self.sw["green_wave"])
+        if not go:
+            return None
+        profit = (self._sell_price(sym, pos["price"]) - pos["avg"]) * pos["qty"]
+        if profit >= MIN_PROFIT - 1e-9:
+            return f"{why}, {pct:+.2%}"
+        # Under $0.01: keep trying while this green wave lasts, then wait for the next climax.
+        if macd_climax.histogram([c for _, c in bars])[-1] <= 0:
+            rec["wait"] = bars[-1][0]
+            self.say("Exit Desk", f"{sym}: MACD climax passed without ${MIN_PROFIT:.2f} profit ({pct:+.2%}); waiting for the next one"
+                     + (", 1% stop loss on." if self.sw["stop"] else "."))
+        return None
 
     def _sell_price(self, sym, last):
         """The live bid when it is sane, else the last price."""
