@@ -26,7 +26,8 @@ majority of voting brains agree, the Risk Manager approves, and BUYING is ON.
 
 Strategy switches (dashboard, saved in nyse_floor_state.json) follow the stock rules of
 the Kalshi metals robot: buying hours 10:00 AM - 3:15 PM Eastern, 1st / 2nd MACD climax,
-1% stop loss, sell during current green wave, buy only at rock bottom.
+1% stop loss, sell during current green wave, buy only at rock bottom. Only the rules are
+shared: all market data here is stock data, from Alpaca (IEX) first and yfinance second.
 """
 import json
 import logging
@@ -36,6 +37,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -77,6 +79,10 @@ MIN_PROFIT = 0.01          # dollars on the whole position: the least a MACD cli
 BANK_TTL = 4 * 3600        # a banked BUY vote waits up to 4 hours for its red trough
 BARS_EVERY = 20            # seconds between 1-minute bar refreshes for held / banked stocks
 SWITCH_DEFAULTS = {"buy_hours": True, "climax_mode": 1, "stop": True, "green_wave": True, "rock_bottom": False}
+STALE_BARS = 180           # Alpaca's newest 1-minute bar older than this: ask yfinance for that stock
+YF_KEEP = 45               # seconds a yfinance answer is reused
+YF_TIMEOUT = 12            # seconds a round or the Exit Desk waits for yfinance, never longer
+MIN_BARS = (ml.WARMUP + 1) * ml.BAR_MINUTES   # 1-minute bars needed to score a stock
 MODEL_NAMES = ("XGBoost Brain", "TensorFlow Brain", "scikit-learn Brain")
 
 
@@ -119,16 +125,20 @@ def buy_hours_open(ts=None):
 # =========================================================== Alpaca adapter
 class AlpacaBroker:
     """Everything the floor needs from Alpaca. `api` is the robot's tradeapi.REST,
-    `data` its alpaca-py StockHistoricalDataClient."""
+    `data` its alpaca-py StockHistoricalDataClient. `yf_fn(symbols)` is the stock-bar
+    backup: {symbol: DataFrame of 5 days of 1-minute yfinance bars}; None = no backup."""
 
-    def __init__(self, api, data, to_alpaca=lambda s: s.replace("-", ".")):
+    def __init__(self, api, data, to_alpaca=lambda s: s.replace("-", "."), yf_fn=None):
         from alpaca.data.enums import DataFeed
         from alpaca.data.requests import StockBarsRequest, StockLatestQuoteRequest, StockTradesRequest
         from alpaca.data.timeframe import TimeFrame
         self.api, self.data, self.sym = api, data, to_alpaca
         self._Bars, self._Quote, self._Trades = StockBarsRequest, StockLatestQuoteRequest, StockTradesRequest
         self._TF, self._feed = TimeFrame, DataFeed.IEX
-        self._bars = {}   # symbol -> list of 1-minute bars (ts_end, h, l, c, v)
+        self._bars = {}   # symbol -> list of 1-minute bars (ts_end, h, l, c, v), Alpaca only
+        self.yf_fn, self._yf, self._yf_job = yf_fn, {}, None   # _yf: symbol -> (asked at, bars)
+        self._yf_pool = ThreadPoolExecutor(1, thread_name_prefix="nyse-floor-yf")
+        self.source = {}  # symbol -> "Alpaca" / "yfinance" / None, from the last bars() call
 
     def clock(self):
         c = self.api.get_clock()
@@ -155,7 +165,47 @@ class AlpacaBroker:
         return out
 
     def bars(self, symbols):
-        """Session 1-minute bars per symbol, kept in a cache and topped up each call."""
+        """Session 1-minute stock bars per symbol: Alpaca first; yfinance for every stock
+        Alpaca has no current bars for. One stock's bars never mix the two sources,
+        because IEX volume is only a slice of the full-market volume yfinance reports."""
+        try:
+            out = self._alpaca_bars(symbols)
+        except Exception as exc:
+            LOG.warning("Alpaca bars failed (%s: %s); asking yfinance", type(exc).__name__, str(exc)[:200])
+            out = {s: self._bars.get(s, []) for s in symbols}
+        now = time.time()
+        weak = [s for s in symbols if len(out[s]) < MIN_BARS or now - out[s][-1][0] > STALE_BARS]
+        backup = self._yf_bars(weak) if weak else {}
+        for s in symbols:
+            b = backup.get(s)
+            if b and (len(out[s]) < MIN_BARS or b[-1][0] > out[s][-1][0]):
+                out[s], self.source[s] = b, "yfinance"
+            else:
+                self.source[s] = "Alpaca" if out[s] else None
+        return out
+
+    def _yf_bars(self, symbols):
+        """yfinance 1-minute bars, fetched on a side thread so that a slow or rate-limited
+        Yahoo can never hold up the Exit Desk's stop loss."""
+        if self.yf_fn is None:
+            return {}
+        now = time.time()
+        due = [s for s in symbols if now - self._yf.get(s, (0, []))[0] >= YF_KEEP]
+        if due and (self._yf_job is None or self._yf_job.done()):
+            self._yf_job = self._yf_pool.submit(self._yf_fetch, due)
+            try:
+                self._yf_job.result(timeout=YF_TIMEOUT)
+            except Exception as exc:
+                LOG.warning("yfinance bars: %s %s", type(exc).__name__, str(exc)[:200])
+        return {s: self._yf[s][1] for s in symbols if s in self._yf}
+
+    def _yf_fetch(self, symbols):
+        got = self.yf_fn(list(symbols)) or {}
+        now = time.time()
+        for s in symbols:
+            self._yf[s] = (now, _session_only(_frame_bars(got.get(s), now))[-(ml.LIVE_MINUTES + 50):])
+
+    def _alpaca_bars(self, symbols):
         now = datetime.now(timezone.utc)
         need_full = [s for s in symbols if s not in self._bars]
         groups = []
@@ -219,6 +269,22 @@ class AlpacaBroker:
         time.sleep(0.5)
         o = self.api.close_position(self.sym(symbol))
         return True, f"Sold all {symbol} (order {str(getattr(o, 'id', ''))[:8]})"
+
+
+def _frame_bars(df, now):
+    """Finished (ts_end, h, l, c, v) bars from a yfinance 1-minute DataFrame."""
+    if df is None or not len(df):
+        return []
+    if getattr(df.columns, "nlevels", 1) > 1:      # (price, ticker) columns of a one-stock download
+        df = df.copy()
+        lv = 0 if "Close" in df.columns.get_level_values(0) else 1
+        df.columns = df.columns.get_level_values(lv)
+    out = []
+    for t, h, l, c, v in zip(df.index, df["High"], df["Low"], df["Close"], df["Volume"]):
+        end = int(t.timestamp()) + 60
+        if end <= now and h > 0 and l > 0 and c > 0:     # NaN rows fail these tests too
+            out.append((end, float(h), float(l), float(c), float(v) if v > 0 else 0.0))
+    return out
 
 
 def _session_only(bars):
@@ -290,6 +356,7 @@ class NYSETradingFloor:
         self._exit_ok = 0.0                     # last time the Exit Desk read live positions
         self._clock_at, self._is_open = 0.0, True
         self._hours_said = None
+        self._feed_said = None
         self._thread = None
         self.say("Floor Chair", "NYSE trading floor open. Brains take their seats. "
                  f"Engine: {ml.native().why}.")
@@ -492,23 +559,42 @@ class NYSETradingFloor:
         scan = (universe[k:] + universe[:k])[:SCAN_PER_ROUND]
         self.rotation += SCAN_PER_ROUND
         bars = self.broker.bars(scan)
-        quotes = self.broker.quotes(scan)
-        candidates = []
+        try:
+            quotes = self.broker.quotes(scan)
+        except Exception as exc:
+            quotes = {}
+            LOG.warning("Alpaca quotes failed: %s", exc)
+        self._say_feed(scan)
+        candidates, skipped = [], {}
         for sym in scan:
             if self.blocked_fn(sym):
+                skipped.setdefault("on the blacklist", []).append(sym)
                 continue
-            x = ml.live_features(bars.get(sym) or [])
+            b = bars.get(sym) or []
+            x = ml.live_features(b)
+            if x is None:
+                skipped.setdefault("no 1-minute bars from Alpaca or yfinance" if not b else
+                                   "not enough 1-minute bars yet", []).append(sym)
+                continue
             q = quotes.get(sym)
-            if x is None or not q:
+            if not q or q[0] <= 0 or q[2] <= 0:      # yfinance has no order book, so no stand-in
+                skipped.setdefault("no live Alpaca bid/ask", []).append(sym)
                 continue
             bid, bsz, ask, asz = q
             mid = (bid + ask) / 2 if bid > 0 and ask > 0 else 0
-            if not mid or (ask - bid) / mid > MAX_SPREAD:
+            if (ask - bid) / mid > MAX_SPREAD:
+                skipped.setdefault("thin market", []).append(sym)
                 self.say("Risk Manager", f"{sym}: thin market right now (wide spread), skipping (no buy).")
                 continue
-            prices, sizes = self.broker.trades(sym)
+            try:
+                prices, sizes = self.broker.trades(sym)
+            except Exception as exc:
+                LOG.warning("Alpaca trades %s: %s", sym, exc)
+                skipped.setdefault("Alpaca trade feed error", []).append(sym)
+                continue
             flow, prints = ml.flow_share(prices, sizes)
             if prints < MIN_PRINTS:
+                skipped.setdefault("thin market", []).append(sym)
                 self.say("Risk Manager", f"{sym}: thin market right now ({prints} prints in 3 min), skipping (no buy).")
                 continue
             votes, notes = {}, {}
@@ -538,7 +624,8 @@ class NYSETradingFloor:
             score = sum(votes.values()) / max(len(votes), 1)
             candidates.append((score, sym, votes, notes))
         if not candidates:
-            return self.say("Floor Chair", "No live NYSE data this round.")
+            return self.say("Floor Chair", f"None of the {len(scan)} stocks could be scored this round. " + "; ".join(
+                f"{why}: {', '.join(syms)}" for why, syms in skipped.items()) + ".")
         candidates.sort(key=lambda c: -c[0])
         for score, sym, votes, notes in candidates[:2]:
             for who in ("Momentum Brain", "Order Book Brain") + MODEL_NAMES + ("Floor/Ceiling Brain",):
@@ -558,6 +645,18 @@ class NYSETradingFloor:
                 self.bank.setdefault(sym, self.now())
                 return self.say("Floor Chair", f"BUY vote for {sym} banked. Waiting for the middle of the next MACD red trough to buy it.")
         self._buy(sym, f"{n_yes}/{len(votes)} brains agree", bars[sym], quotes[sym][2])
+
+    def _say_feed(self, scan):
+        """Name the stock feed in the dialogue, whenever it changes."""
+        src = getattr(self.broker, "source", None)
+        if not src:
+            return
+        n = {k: sum(src.get(s) == k for s in scan) for k in ("Alpaca", "yfinance")}
+        used = tuple(k for k in n if n[k])
+        if used != self._feed_said:
+            self._feed_said = used
+            self.say("Floor Chair", "Stock feed: " + (" and ".join(f"{k} ({n[k]} stocks)" for k in used) or
+                                                      "nothing from Alpaca or yfinance") + ".")
 
     def _buy(self, sym, why, bars, ask):
         """Last checks, then the order. Shared by brain votes and banked rock-bottom buys."""

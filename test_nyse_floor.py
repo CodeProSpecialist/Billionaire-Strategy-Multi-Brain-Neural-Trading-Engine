@@ -134,7 +134,7 @@ def test_thin_market_skips(tmp_path):
     b.flow = ([100.0] * 5, [1.0] * 5)
     f = floor(tmp_path, b)
     f.round()
-    assert not b.orders and "thin market right now" in text(f) and "No live NYSE data" in text(f)
+    assert not b.orders and "thin market right now" in text(f) and "thin market: AAPL, MSFT" in text(f)
 
 
 def test_pdt_guard(tmp_path):
@@ -505,3 +505,86 @@ def test_losing_climax_waits_for_a_profitable_one(tmp_path, bought_in, mode):
             break
     assert b.sold and bars[k][3] >= 103.01 and 0 < h[k] < max(h[k - 12:k])
     assert "waiting for the next one" in text(f)
+
+
+# ---- stock feed: Alpaca first, yfinance second ----
+def yf_frame(bars):
+    import pandas as pd
+    idx = pd.to_datetime([b[0] - 60 for b in bars], unit="s", utc=True).tz_convert("America/New_York")
+    return pd.DataFrame({"High": [b[1] for b in bars], "Low": [b[2] for b in bars], "Close": [b[3] for b in bars],
+                         "Volume": [b[4] for b in bars]}, index=idx)
+
+
+def feed(monkeypatch, alpaca, yf_fn):
+    """AlpacaBroker at Monday noon whose Alpaca side returns (or raises) `alpaca`."""
+    pytest.importorskip("alpaca")
+    monkeypatch.setattr(nf.time, "time", lambda: NOON)
+    monkeypatch.setattr(nf, "_session_only", lambda b: b)
+    br = nf.AlpacaBroker(None, None, yf_fn=yf_fn)
+
+    def get(syms):
+        if isinstance(alpaca, Exception):
+            raise alpaca
+        return {s: alpaca.get(s, []) for s in syms}
+    br._alpaca_bars = get
+    return br
+
+
+def fresh(n=600, seed=1):
+    return make_bars(n, seed=seed, start=int(NOON) - 60 * (n - 1))
+
+
+def test_feed_uses_alpaca_and_fills_only_missing_from_yfinance(monkeypatch):
+    asked, good, other = [], fresh(), fresh(seed=2)
+    stale = [(b[0] - 3600,) + b[1:] for b in good]
+    br = feed(monkeypatch, {"AAPL": good, "OLD": stale}, lambda s: asked.append(s) or {k: yf_frame(other) for k in s})
+    out = br.bars(["AAPL", "MSFT", "OLD"])
+    assert asked == [["MSFT", "OLD"]] and out["AAPL"] == good
+    assert br.source == {"AAPL": "Alpaca", "MSFT": "yfinance", "OLD": "yfinance"}
+    assert out["MSFT"][-1] == pytest.approx(other[-1]) and ml.live_features(out["MSFT"]) is not None
+    br.bars(["MSFT"])
+    assert len(asked) == 1          # reused, not asked again
+
+
+def test_feed_survives_alpaca_error_and_yfinance_error(monkeypatch):
+    br = feed(monkeypatch, RuntimeError("down"), lambda s: {k: yf_frame(fresh()) for k in s})
+    assert len(br.bars(["AAPL"])["AAPL"]) == 550 and br.source["AAPL"] == "yfinance"
+
+    def boom(s): raise RuntimeError("429")
+    br = feed(monkeypatch, RuntimeError("down"), boom)
+    assert br.bars(["AAPL"]) == {"AAPL": []} and br.source["AAPL"] is None
+
+
+def test_slow_yfinance_does_not_hold_up_the_floor(monkeypatch):
+    import threading, time as t
+    gate = threading.Event()
+    br = feed(monkeypatch, {}, lambda s: gate.wait(5) and {})
+    monkeypatch.setattr(nf, "YF_TIMEOUT", 0.1)
+    t0 = t.perf_counter()
+    assert br.bars(["AAPL"]) == {"AAPL": []} and br.bars(["AAPL"]) == {"AAPL": []}
+    assert t.perf_counter() - t0 < 2
+    gate.set()
+
+
+def test_no_alpaca_quote_never_buys_and_says_why(tmp_path):
+    b = FakeBroker(make_bars())
+    b.quotes = lambda syms: {}
+    f = floor(tmp_path, b)
+    f.round()
+    assert not b.orders and "no live Alpaca bid/ask: AAPL, MSFT" in text(f)
+
+
+def test_robot_blacklist_hook_reads_the_flag_not_the_tuple():
+    """is_blocked() returns (bool, reason); using the tuple itself blocked every stock."""
+    import ast
+    from pathlib import Path
+    src = next(Path(nf.__file__).parent.glob("billionaire_strategy_*_robot_v*.py")).read_text()
+    start = src.index("def start_nyse_trading_floor")
+    fn = next(n for n in ast.walk(ast.parse(src[start:src.index("\ndef main(", start)]))
+              if isinstance(n, ast.FunctionDef) and n.name == "_blocked")
+
+    class BL:
+        def is_blocked(self, s): return (s == "MRNA", "permanent" if s == "MRNA" else "")
+    ns = {"BLACKLIST": BL(), "to_yf": lambda s: s.replace(".", "-")}
+    exec(compile(ast.Module([fn], []), "hook", "exec"), ns)
+    assert ns["_blocked"]("AAPL") is False and ns["_blocked"]("MRNA") is True

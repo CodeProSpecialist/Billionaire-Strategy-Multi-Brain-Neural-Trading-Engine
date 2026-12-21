@@ -31289,11 +31289,20 @@ def start_nyse_trading_floor():
 
     def _blocked(sym):
         try:
-            return BLACKLIST.is_blocked(sym) or BLACKLIST.is_blocked(to_yf(sym))
-        except Exception:
-            return False
+            # is_blocked() returns a (bool, reason) TUPLE, which is always truthy:
+            # without the [0] every stock counted as blacklisted.
+            return bool(BLACKLIST.is_blocked(sym)[0] or BLACKLIST.is_blocked(to_yf(sym))[0])
+        except Exception as _e:
+            logging.warning('[nyse floor] blacklist check %s failed: %s', sym, _e)
+            return True
 
-    broker = _nyse_floor.AlpacaBroker(api, alpaca_data_client, to_alpaca=to_alpaca)
+    def _yf_minutes(syms):
+        # Backup 1-minute stock bars when Alpaca has none; shares the yfinance rate limit.
+        if yf_gate.status()['penalty_secs_left'] > 0:
+            return {}
+        return yf_download_batch(syms, period='5d', interval='1m')
+
+    broker = _nyse_floor.AlpacaBroker(api, alpaca_data_client, to_alpaca=to_alpaca, yf_fn=_yf_minutes)
     def _kelly(sym):
         # Same one-third Kelly (capped at KELLY_MAX_FRACTION) the main strategy uses,
         # from that stock's closed-trade record.

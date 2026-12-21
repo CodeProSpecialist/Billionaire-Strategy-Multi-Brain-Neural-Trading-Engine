@@ -498,6 +498,8 @@ Pause new entries, resume, sell everything at market, or emergency stop (pause p
 
 A second buying desk that runs beside the main strategy. Every minute during the regular session a room of brains discusses the next stock buy, out loud, on the dashboard's **NYSE Trading Floor Dialogue** tile. It scans the robot's buy list 12 names at a time, rotating each round.
 
+**Stock data:** 1-minute bars come from **Alpaca** (IEX feed) first. Any stock Alpaca has no current bars for is filled in from **yfinance**. Live bid/ask and trade prints come from Alpaca only, because yfinance has no order book, so a stock without a live Alpaca quote is never bought. The dialogue names the feed in use, and when no stock can be scored it lists the reason for each one. No Kalshi data is used.
+
 | Brain | What it looks at |
 |---|---|
 | **Momentum Brain** | RSI above 65, Chandelier Exit on BUY, and the MACD histogram in a red trough turning green (below zero, rising two bars) |
@@ -703,6 +705,8 @@ The constants live near the top of the `.py` file; the dashboard-editable ones a
 **A floor model brain says "advisory only"** — it did not beat the base rate on the newest 20% of history, so it does not vote. That is the safeguard working; it retrains every weekday after the close.
 
 **`C++23 build failed; using numpy`** — no compiler, or one older than GCC 13. The floor still works with identical numpy math. Install `build-essential` and restart to use the native engine.
+
+**"None of the 12 stocks could be scored this round"** — the same line gives the reason per stock: blacklist, no bars from Alpaca or yfinance, no live Alpaca bid/ask, or a thin market.
 
 **The floor votes BUY but nothing happens** — check the tile's BUYING switch, then the Risk Manager's line just above: it names the cash, day-trade, position or loss limit that stopped it.
 
