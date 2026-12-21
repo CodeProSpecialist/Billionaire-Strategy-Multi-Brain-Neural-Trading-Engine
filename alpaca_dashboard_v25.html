@@ -3,6 +3,25 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta name="viewport" id="viewport" content="width=device-width, initial-scale=1">
+<script>
+// Desktop / Mobile view buttons. The choice is remembered in this browser; until one is
+// pressed a phone gets the mobile view and a computer the desktop view. On a phone,
+// desktop view lays the page out 1280 px wide (pinch to zoom).
+function _phoneScreen() { return Math.min(screen.width, screen.height) <= 600; }
+function _applyView(v) {
+  const m = v === 'mobile';
+  document.documentElement.classList.toggle('mv', m);
+  document.getElementById('viewport').setAttribute('content',
+    m || !_phoneScreen() ? 'width=device-width, initial-scale=1' : 'width=1280');
+}
+function _currentView() {
+  let v = null;
+  try { v = localStorage.getItem('dashView'); } catch (e) {}
+  return v === 'mobile' || v === 'desktop' ? v : (_phoneScreen() ? 'mobile' : 'desktop');
+}
+_applyView(_currentView());
+</script>
 <title>Billionaire Alpaca Robot · Version 25 · Dashboard</title>
 <style>
 :root {
@@ -287,9 +306,66 @@ td.right, th.right { text-align: right; }
 .cal-d.empty { background:transparent; }
 .cal-legend { display:flex; flex-wrap:wrap; gap:12px; font-size:11px; color:var(--fg3); margin:4px 0 10px; align-items:center; }
 .cal-legend i { display:inline-block; width:12px; height:12px; border-radius:3px; vertical-align:-2px; margin-right:4px; }
+
+/* Desktop / Mobile view buttons */
+.top-bar { display:flex; justify-content:space-between; align-items:center; gap:10px; margin:0 0 10px; }
+.top-bar form { margin:0; }
+.view-sw { display:flex; }
+.logout { background:var(--bg3); color:var(--fg); border:1px solid var(--red); border-radius:8px; padding:8px 14px;
+  font-family:inherit; font-size:13px; font-weight:600; cursor:pointer; white-space:nowrap; }
+.view-sw button { background:var(--bg3); color:var(--fg2); border:1px solid var(--border); padding:8px 14px;
+  font-family:inherit; font-size:13px; font-weight:600; white-space:nowrap; cursor:pointer; }
+.view-sw button:first-child { border-radius:8px 0 0 8px; }
+.view-sw button:last-child { border-radius:0 8px 8px 0; border-left:0; }
+.view-sw button[aria-pressed="true"] { background:var(--accent); color:#04121c; border-color:var(--accent); }
+
+/* Mobile view: one column, 480 px at most, wide tables scroll inside their own card */
+html.mv body { max-width:480px; margin:0 auto; padding:8px; font-size:14px; overflow-x:hidden; }
+html.mv .view-sw button, html.mv .logout { min-height:44px; padding:8px 10px; }
+html.mv select { min-width:0; flex:0 1 auto; }
+html.mv #os-tbl-wrap { height:auto !important; max-height:366px; }
+html.mv h1 { font-size:16px; flex-wrap:wrap; gap:6px 10px; }
+html.mv .grid, html.mv .grid.narrow, html.mv .nq-row, html.mv .os-split, html.mv .nyf-row, html.mv .btp-wrap,
+html.mv [style*="minmax(420px"], html.mv [style*="minmax(340px"], html.mv [style*="minmax(320px"],
+html.mv [style*="minmax(280px"], html.mv [style*="minmax(230px"],
+html.mv [style*="columns:1fr 1fr"], html.mv [style*="columns: 1fr 1fr"]
+  { grid-template-columns:minmax(0,1fr) !important; }
+html.mv [style*="repeat(6,1fr)"], html.mv #os-kpis { grid-template-columns:repeat(2,minmax(0,1fr)) !important; }
+html.mv .card { min-width:0; }
+html.mv .card-hd { flex-wrap:wrap; }
+html.mv .card-bd { overflow-x:auto; -webkit-overflow-scrolling:touch; min-width:0; }
+html.mv .btn { min-height:36px; }
+html.mv input:not([type=checkbox]):not([type=range]), html.mv select, html.mv textarea { font-size:16px !important; max-width:100%; }
 </style>
 </head>
 <body>
+
+<div class="top-bar">
+  <div class="view-sw" role="group" aria-label="Dashboard layout">
+    <button type="button" id="viewDesktop" onclick="setView('desktop')">🖥 Desktop view</button>
+    <button type="button" id="viewMobile" onclick="setView('mobile')">📱 Mobile view</button>
+  </div>
+  <form method="post" action="/logout"><button type="submit" class="logout" title="Sign this device out. The robot keeps running.">Log out</button></form>
+</div>
+<script>
+function _markView() {
+  const m = _currentView() === 'mobile';
+  document.getElementById('viewDesktop').setAttribute('aria-pressed', String(!m));
+  document.getElementById('viewMobile').setAttribute('aria-pressed', String(m));
+}
+function setView(v) {
+  let saved = true;
+  try { localStorage.setItem('dashView', v); } catch (e) { saved = false; }
+  _applyView(v);
+  _markView();
+  if (!saved) {   // private browsing: still switch, just not remembered
+    document.getElementById('viewDesktop').setAttribute('aria-pressed', String(v === 'desktop'));
+    document.getElementById('viewMobile').setAttribute('aria-pressed', String(v === 'mobile'));
+  }
+  window.scrollTo(0, 0);
+}
+_markView();
+</script>
 
 <h1>
   <span id="conn-dot" class="dot"></span>
@@ -321,8 +397,7 @@ td.right, th.right { text-align: right; }
     </div>
 
     <!-- chart + table -->
-    <style>.os-split{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px}
-    @media(max-width:640px){.os-split{grid-template-columns:minmax(0,1fr)}}</style>
+    <style>.os-split{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px}</style>
     <div class="os-split">
       <div style="border:1px solid var(--border);border-radius:6px;background:var(--bg2);padding:6px 8px;min-width:0;">
         <div style="display:flex;justify-content:space-between;align-items:center;
@@ -795,7 +870,6 @@ td.right, th.right { text-align: right; }
 .nyf-opts h3{margin:12px 0 4px;font-size:14px;color:var(--fg)}
 .nyf-opts p{margin:4px 0 8px;color:var(--fg3);font-size:13px;line-height:1.5}
 .nyf-opt{display:flex;align-items:center;gap:10px;padding:6px 0;font-weight:700;font-size:12px;letter-spacing:.02em;cursor:pointer}
-@media(max-width:640px){.nyf-row{grid-template-columns:1fr}}
 </style>
 <div class="card full-row" id="nyseFloorCard" style="margin-top:10px;">
   <div class="card-hd">
@@ -1424,7 +1498,7 @@ const WS = (() => {
       console.warn('[poll] network', e);
       timer = setTimeout(poll, POLL_MS); return;
     }
-    if (r.status === 401) { connected = false; setStatus('login required — reload the page', false); }
+    if (r.status === 401) { connected = false; setStatus('signed out — opening the sign-in page', false); location.replace('/login'); return; }
     else if (!r.ok) { connected = false; setStatus(`server error ${r.status} — retrying`, false); }
     else {
       let msg = null;
@@ -2294,7 +2368,7 @@ function _drawPositionChart(canvas, d) {
       canvas.height !== Math.floor(cssH * ratio)) {
     canvas.width = Math.floor(cssW * ratio);
     canvas.height = Math.floor(cssH * ratio);
-    canvas.style.width = cssW + 'px';
+    canvas.style.width = '100%';
     canvas.style.height = cssH + 'px';
   }
   const ctx = canvas.getContext('2d');

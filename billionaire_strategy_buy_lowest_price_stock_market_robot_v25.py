@@ -9994,12 +9994,11 @@ def decision_log_snapshot(n=50):
 _DASHBOARD_TOKEN = os.environ.get('BOT_DASHBOARD_TOKEN', '').strip() or None
 # ═══ Dashboard website login (username/password) ═════════════════════════
 # Asked on program startup (or BOT_DASHBOARD_USER / BOT_DASHBOARD_PASS env).
-# The webpage uses HTTP Basic auth; after a good login the page receives a
-# random per-run session token that the WebSocket then requires.
-import secrets as _dash_secrets
+# The webpage has its own sign-in page; a good login gets a session cookie that lasts
+# 7 days or until Log out is pressed (dash_session.py).
 _DASH_USER = None
 _DASH_HASH = None          # {'salt': hex, 'hash': hex, 'n':, 'r':, 'p':}
-_DASH_GOOD_HEADERS = {}    # sha256 of verified Authorization headers -> time verified
+_DASH_ENV_ID = None        # stable id of an environment login (its saved salt changes every run)
 _DASH_LOGIN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dashboard_login.json')
 
 _DASH_PBKDF2_ROUNDS = 600_000
@@ -10052,12 +10051,13 @@ def _prompt_dashboard_login():
     """Load the saved dashboard login, or ask for one and save it hashed.
     Re-ask by deleting dashboard_login.json, setting BOT_DASHBOARD_RESET_LOGIN=1,
     or starting the bot with --reset-dashboard-login."""
-    global _DASH_USER, _DASH_HASH
-    import getpass, sys, json
+    global _DASH_USER, _DASH_HASH, _DASH_ENV_ID
+    import getpass, hashlib, sys, json
     u = os.environ.get('BOT_DASHBOARD_USER', '').strip()
     p = os.environ.get('BOT_DASHBOARD_PASS', '')
     if u and p:
         _DASH_USER, _DASH_HASH = u, _dash_hash_password(p)
+        _DASH_ENV_ID = _dash_hash_password(p, hashlib.sha256(b'dash-login:' + u.encode()).digest()[:16])['hash']
         print(f"[dashboard] website login set from environment (user: {u})")
         return True
     reset = ('--reset-dashboard-login' in sys.argv
@@ -10106,41 +10106,34 @@ from web_guard import harden_tls as _harden_tls, WebGuard as _WebGuard, GuardedS
 _DASH_GUARD = _WebGuard()
 _DASH_LOGIN_HOURS = 168      # a good login is remembered for 168 hours (7 days)
 
-def _dash_basic_auth_ok(header_value, ip=None):
-    import base64, hmac, hashlib
+from dash_session import Sessions as _DashSessions, login_page as _dash_login_page, same_origin as _dash_same_origin
+_DASH_SESSIONS = _DashSessions(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dashboard_sessions.json'),
+                               hours=_DASH_LOGIN_HOURS)
+
+def _dash_login_id():
+    """Sessions belong to this username + password; changing either signs every device out."""
+    return f"{_DASH_USER}:{_DASH_ENV_ID or _DASH_HASH['hash']}"
+
+def _dash_signed_in(cookie_header):
+    return bool(_DASH_USER and _DASH_HASH) and _DASH_SESSIONS.valid(cookie_header, _dash_login_id())
+
+def _dash_sign_in(user, password, ip):
+    """(HTTP status, message). 200 = correct username and password."""
+    import hmac
     if not _DASH_USER or not _DASH_HASH:
-        return False
-    hv = str(header_value or '')
-    if not hv:
-        return False                       # no attempt yet: not a failure
-    if len(hv) > 2048:
-        return False
-    key = hashlib.sha256(hv.encode()).hexdigest()
-    seen = _DASH_GOOD_HEADERS.get(key) if isinstance(_DASH_GOOD_HEADERS, dict) else None
-    if seen and time.time() - seen < _DASH_LOGIN_HOURS * 3600:
-        return True                        # skip slow PBKDF2 on every page load
-    ip = ip or '?'
-    try:
-        scheme, _, b64 = hv.partition(' ')
-        if scheme.lower() != 'basic':
-            return False
-        u, _, p = base64.b64decode(b64.strip()).decode('utf-8').partition(':')
-    except Exception:
-        return False
-    if _DASH_GUARD.login_locked(ip, u):
-        return False                       # locked: don't even run the hash
+        return 503, 'No website login is set on the robot.'
+    wait = _DASH_GUARD.login_locked(ip, user)
+    if wait:                               # locked: don't even run the hash
+        return 429, f'Too many wrong passwords. Try again in {max(1, (wait + 59) // 60)} minutes.'
     with _DASH_GUARD.hash_slot() as slot:
         if not slot:
-            return False
-        ok = hmac.compare_digest(u.encode(), _DASH_USER.encode()) & _dash_check_password(p, _DASH_HASH)
+            return 503, 'Too many sign-ins at once. Try again in a moment.'
+        ok = hmac.compare_digest(user.encode(), _DASH_USER.encode()) & _dash_check_password(password, _DASH_HASH)
     if ok:
-        if len(_DASH_GOOD_HEADERS) > 1000:
-            _DASH_GOOD_HEADERS.clear()
-        _DASH_GOOD_HEADERS[key] = time.time()
-        _DASH_GUARD.login_ok(ip, u)
-    else:
-        _DASH_GUARD.login_failed(ip, u)
-    return ok
+        _DASH_GUARD.login_ok(ip, user)
+        return 200, ''
+    _DASH_GUARD.login_failed(ip, user)
+    return 401, 'Wrong username or password.'
 
 if _DASHBOARD_TOKEN:
     logging.info("[dashboard] token auth ENABLED "
@@ -25576,16 +25569,49 @@ Only install it if this fingerprint matches the one printed in the robot's termi
                     self.wfile.write(body)
             def do_HEAD(self): self.do_GET()
             def _authed(self):
-                if _dash_basic_auth_ok(self.headers.get('Authorization', ''), self.client_address[0]):
-                    return True
-                self._send(401, b'Login required', 'text/plain',
-                    [('WWW-Authenticate', 'Basic realm="Trading Bot Dashboard", charset="UTF-8"')])
-                return False
+                return _dash_signed_in(self.headers.get('Cookie', ''))
+            def _redirect(self, where, extra=()):
+                self._send(303, b'', 'text/plain', [('Location', where), *extra])
+            def _drain(self):
+                # Read a refused body (web_guard caps its size) so the reply is not cut off.
+                self.rfile.read(int(self.headers.get('Content-Length') or 0))
+            def _login_post(self):
+                from urllib.parse import parse_qs
+                html_t = 'text/html; charset=utf-8'
+                n = int(self.headers.get('Content-Length') or 0)
+                if n > 8192:
+                    self._drain()
+                    return self._send(413, b'too large', 'text/plain')
+                raw = self.rfile.read(n)
+                if not _dash_same_origin(self.headers):
+                    return self._send(403, b'wrong origin', 'text/plain')
+                try:
+                    f = parse_qs(raw.decode('utf-8'), keep_blank_values=True, max_num_fields=8)
+                except ValueError:
+                    return self._send(400, _dash_login_page('Could not read that form. Try again.'), html_t)
+                user, pw = f.get('user', [''])[0].strip()[:256], f.get('password', [''])[0]
+                code, why = _dash_sign_in(user, pw, self.client_address[0])
+                if code != 200:
+                    return self._send(code, _dash_login_page(why, user), html_t)
+                self._redirect('/', [('Set-Cookie', _DASH_SESSIONS.create(_dash_login_id()))])
+            def _logout_post(self):
+                self._drain()
+                if not _dash_same_origin(self.headers):
+                    return self._send(403, b'wrong origin', 'text/plain')
+                self._redirect('/login', [('Set-Cookie', _DASH_SESSIONS.end(self.headers.get('Cookie', '')))])
             def do_POST(self):
                 import json
-                if self.path.split('?', 1)[0] != '/api/cmd':
+                route = self.path.split('?', 1)[0]
+                if route == '/login':
+                    return self._login_post()
+                if route == '/logout':
+                    return self._logout_post()
+                if route != '/api/cmd':
+                    self._drain()
                     return self._send(404, b'not found', 'text/plain')
-                if not self._authed(): return
+                if not self._authed() or not _dash_same_origin(self.headers):
+                    self._drain()
+                    return self._send(401, b'Login required', 'text/plain')
                 try:
                     n = max(0, min(int(self.headers.get('Content-Length') or 0), owner._MAX_MSG_BYTES))
                     msg = json.loads(self.rfile.read(n).decode('utf-8', 'replace') or '{}')
@@ -25609,7 +25635,14 @@ Only install it if this fingerprint matches the one printed in the robot's termi
                         [('Content-Disposition', 'attachment; filename="Billionaire-Robot-CA.crt"')])
                 if route == '/setup':
                     return self._send(200, owner._setup_page_bytes(), 'text/html; charset=utf-8')
-                if not self._authed(): return
+                if route == '/login':
+                    if self._authed():
+                        return self._redirect('/')
+                    return self._send(200, _dash_login_page(), 'text/html; charset=utf-8')
+                if not self._authed():
+                    if route.startswith('/api/'):
+                        return self._send(401, b'Login required', 'text/plain')
+                    return self._redirect('/login')
                 if route == '/api/state':
                     return self._send(200, owner._state_bytes(), 'application/json')
                 code, body = owner._page_bytes()
@@ -25660,39 +25693,6 @@ Only install it if this fingerprint matches the one printed in the robot's termi
                 return 200, fh.read()
         except Exception:
             return 404, b'alpaca_dashboard_v25.html not found next to the bot script'
-
-    def _http_page(self, a, b):
-        from http import HTTPStatus
-        if hasattr(b, 'headers') and hasattr(a, 'respond'):   # new API: (connection, request)
-            headers, path = b.headers, b.path
-        else:                                                  # legacy: (path, headers)
-            path, headers = a, b
-        if 'websocket' in str(headers.get('Upgrade', '')).lower():
-            return None                                        # real WS client → continue handshake
-        if not _dash_basic_auth_ok(headers.get('Authorization', '')):
-            code, body = 401, b'Login required'
-            hdrs = [('Content-Type', 'text/plain'),
-                    ('WWW-Authenticate', 'Basic realm="Trading Bot Dashboard", charset="UTF-8"')]
-            if hasattr(a, 'respond'):
-                from websockets.http11 import Response
-                from websockets.datastructures import Headers
-                h = Headers(hdrs); h['Content-Length'] = str(len(body))
-                return Response(code, 'Unauthorized', h, body)
-            return HTTPStatus(code), hdrs, body
-        code, body = self._page_bytes()
-        if code == 200:
-            inject = ("<script>try{localStorage.setItem('dashToken',%r)}catch(e){}</script>"
-                      % _DASH_SESSION_TOKEN).encode()
-            i = body.lower().find(b'<head>')
-            body = body[:i+6] + inject + body[i+6:] if i >= 0 else inject + body
-        hdrs = [('Content-Type', 'text/html; charset=utf-8' if code == 200 else 'text/plain'),
-                ('Cache-Control', 'no-store')]
-        if hasattr(a, 'respond'):
-            from websockets.http11 import Response
-            from websockets.datastructures import Headers
-            h = Headers(hdrs); h['Content-Length'] = str(len(body))
-            return Response(code, HTTPStatus(code).phrase, h, body)
-        return HTTPStatus(code), hdrs, body
 
     # ---- token auth (version-portable) ---------------------------------
     @staticmethod

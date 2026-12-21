@@ -208,6 +208,10 @@ Browser ──HTTPS──▶ :8765 (TLS)   page · /api/state · /api/cmd
 
 27 tiles, all driven by one 1 Hz `/api/state` snapshot. Every number you see below is computed server-side in the bot and pushed to the browser — nothing is calculated in the page except the drawing.
 
+### Top bar
+
+**Desktop view / Mobile view** switch the layout, and each browser remembers its choice. Until one is pressed, phones get the mobile view (one column, larger controls, wide tables scroll sideways) and computers the desktop view. **Log out** is at the top right.
+
 ### Owned Positions Summary
 
 Equity, exposure, open count, unrealized P&L, and a best/worst line, with the lead position's full chart beside a sortable entry/live/stop/P&L table. This is the tile to glance at if you only have five seconds.
@@ -684,7 +688,7 @@ The constants live near the top of the `.py` file; the dashboard-editable ones a
 
 ## 🔧 Troubleshooting
 
-**Dashboard shows "disconnected"** — the bot is not running, or the dashboard did not start. Check the terminal for the `[dashboard] open https://…:8765/` line and open that exact address. "login required" means the browser lost your login — reload the page and sign in again.
+**Dashboard shows "disconnected"** — the bot is not running, or the dashboard did not start. Check the terminal for the `[dashboard] open https://…:8765/` line and open that exact address. If you are signed out, the page opens the sign-in page by itself.
 
 **`ImportError: libta_lib.so.0`** — the C library is not installed or `ldconfig` was not run. Redo step 1.
 
@@ -804,4 +808,4 @@ The dashboard web server is hardened against password guessing and denial-of-ser
 - **Password lockout:** 5 wrong passwords lock an IP for 15 minutes; each repeat lockout doubles, up to 24 hours. 10 wrong passwords for an account from any mix of IPs lock that account too, except for IPs that have signed in before, so an attacker cannot lock you out. Passwords are stored only as PBKDF2-SHA256 hashes with 600,000 rounds and a random salt. Only a few slow password hashes run at once, so a flood of sign-in attempts cannot max out the CPU.
 - **Denial of service:** at most 128 open connections and 24 per IP, a per-IP request rate limit (429 responses, and a 10-minute ban for IPs that keep flooding), the TLS handshake in a worker thread with a 10 s timeout (one silent client cannot freeze the server), socket timeouts against slowloris, and oversized or negative request bodies refused with 413.
 - **Headers:** HSTS, X-Frame-Options DENY, nosniff, Referrer-Policy, Permissions-Policy, and a CSP that blocks framing and plugins.
-- **Sessions:** a good login stays signed in for 168 hours (7 days).
+- **Sessions:** a good login stays signed in for 168 hours (7 days), also across robot restarts, or until **Log out** (top right) is pressed. Log out signs out that device only and does not stop the robot. Changing the username or password signs out every device. `dashboard_sessions.json` holds only hashes of the session cookies. HTTP Basic sign-in (`curl -u`) is no longer accepted.
