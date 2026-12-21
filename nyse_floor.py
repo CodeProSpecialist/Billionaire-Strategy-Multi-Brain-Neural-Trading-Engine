@@ -3,22 +3,30 @@ minute, shown on the dashboard's "NYSE Trading Floor Dialogue" tile, and buy
 when they agree. The Exit Desk sells every floor buy for profit.
 
 Brains at the table:
-  Momentum Brain      - RSI, MACD histogram turning up, Chandelier Exit long, above EMA20
+  Momentum Brain      - RSI above 65, Chandelier Exit on BUY, MACD red trough turning green
   Order Book Brain    - share of size on the bid in the live quote, share of buying in
                         the last 3 minutes of prints (tick rule, C++23 engine)
   XGBoost Brain       - gradient-boosted trees trained on 1-minute history (train_stock_models.py)
   TensorFlow Brain    - neural network trained on the same history
   scikit-learn Brain  - histogram gradient boosting trained on the same history
-  Risk Manager        - market hours, pattern-day-trader limit, cash reserve, open floor
+  Floor/Ceiling Brain - adds a BUY vote when the price dipped to its floor (floor_ceiling.py)
+  Rock Bottom Brain   - with its switch ON, banks BUY votes until the next MACD red trough
+  Risk Manager        - buying hours, pattern-day-trader limit, cash reserve, open floor
                         positions, daily loss, thin markets
   Floor Chair         - counts the votes and decides BUY or WAIT
   Execution Desk      - sends the dollar (fractional) market order
-  Exit Desk           - momentum fade, take profit, stop loss, time cut
+  Exit Desk           - with a MACD climax switch ON, sells only at the 1st / 2nd green-bar
+                        climax (macd_climax.py) or the 5% stop loss; with both OFF,
+                        momentum fade, take profit, stop loss, time cut
 
 A model brain whose model is missing, or failed its test on unseen data, says so
 and does not vote. The floor buys only when the Order Book Brain agrees, at least
 one voting model brain agrees (or the Momentum Brain when no model can vote), a
 majority of voting brains agree, the Risk Manager approves, and BUYING is ON.
+
+Strategy switches (dashboard, saved in nyse_floor_state.json) follow the stock rules of
+the Kalshi metals robot: buying hours 10:00 AM - 3:15 PM Eastern, 1st / 2nd MACD climax,
+5% stop loss, sell during current green wave, buy only at rock bottom.
 """
 import json
 import logging
@@ -31,6 +39,8 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import floor_ceiling
+import macd_climax
 import stock_ml as ml
 
 LOG = logging.getLogger("nyse_floor")
@@ -56,11 +66,53 @@ FADE_ARM = _env("NYSE_FLOOR_FADE_ARM_PCT", 0.25) / 100    # fade watch starts on
 FADE_GIVEBACK = _env("NYSE_FLOOR_FADE_GIVEBACK_PCT", 0.20) / 100
 TIME_CUT = _env("NYSE_FLOOR_TIME_CUT_MIN", 15) * 60
 SCAN_PER_ROUND = _env("NYSE_FLOOR_SCAN", 12)
-BOOK_MIN, FLOW_MIN = 0.55, 0.55
+BOOK_MIN, FLOW_MIN = 0.60, 0.55
+MOMENTUM_RSI = 65
 MIN_PRINTS = 20            # prints in the last 3 minutes, else "thin market"
 MAX_SPREAD = 0.003         # 0.30% of price
 OPEN_WAIT, CLOSE_STOP = 5, 20   # minutes after the open / before the close with no new buys
+BUY_START, BUY_END = (10, 0), (15, 15)   # Eastern; "Buying hours" switch
+CLIMAX_STOP = 0.05         # 5% stop loss, only while a MACD climax switch is ON
+BANK_TTL = 4 * 3600        # a banked BUY vote waits up to 4 hours for its red trough
+BARS_EVERY = 20            # seconds between 1-minute bar refreshes for held / banked stocks
+SWITCH_DEFAULTS = {"buy_hours": True, "climax_mode": 1, "stop5": True, "green_wave": True, "rock_bottom": False}
 MODEL_NAMES = ("XGBoost Brain", "TensorFlow Brain", "scikit-learn Brain")
+
+
+# ============================================================ buying hours
+_NYSE_DAY = {}   # date -> (open_et, close_et), or None when the market is closed
+
+
+def nyse_session(day):
+    """NYSE open/close (Eastern) for a date from pandas_market_calendars; None on holidays.
+    Falls back to Mon-Fri 9:30-16:00 if the library is missing or fails (Alpaca's own
+    market clock still blocks holidays and early closes in that case)."""
+    if day in _NYSE_DAY:
+        return _NYSE_DAY[day]
+    from datetime import time as dtime
+    from zoneinfo import ZoneInfo
+    et = ZoneInfo("America/New_York")
+    try:
+        import pandas_market_calendars as mcal
+        sched = mcal.get_calendar("NYSE").schedule(start_date=day, end_date=day)
+        sess = None if sched.empty else tuple(
+            sched.iloc[0][k].to_pydatetime().astimezone(et) for k in ("market_open", "market_close"))
+    except Exception as exc:
+        LOG.warning("pandas_market_calendars unavailable (%s); using plain weekday hours", exc)
+        sess = None if day.weekday() >= 5 else (datetime.combine(day, dtime(9, 30), et),
+                                                datetime.combine(day, dtime(16, 0), et))
+    if len(_NYSE_DAY) > 30:
+        _NYSE_DAY.clear()
+    _NYSE_DAY[day] = sess
+    return sess
+
+
+def buy_hours_open(ts=None):
+    """True from 10:00 AM up to 3:15 PM Eastern on NYSE trading days, never after an early close."""
+    from zoneinfo import ZoneInfo
+    et = datetime.fromtimestamp(time.time() if ts is None else ts, ZoneInfo("America/New_York"))
+    sess = nyse_session(et.date())
+    return sess is not None and BUY_START <= (et.hour, et.minute) < BUY_END and sess[0] <= et < sess[1]
 
 
 # =========================================================== Alpaca adapter
@@ -144,6 +196,14 @@ class AlpacaBroker:
         rows = self.data.get_stock_trades(req).data.get(self.sym(symbol)) or []
         return [float(t.price) for t in rows], [float(t.size) for t in rows]
 
+    def prints(self, symbol, seconds=25):
+        """[(unix time, price)] of the last trades, for 5-second candles near a MACD peak."""
+        now = datetime.now(timezone.utc)
+        req = self._Trades(symbol_or_symbols=self.sym(symbol), start=now - timedelta(seconds=seconds),
+                           end=now, feed=self._feed, limit=2000)
+        rows = self.data.get_stock_trades(req).data.get(self.sym(symbol)) or []
+        return [(t.timestamp.timestamp(), float(t.price)) for t in rows]
+
     def buy_notional(self, symbol, dollars):
         o = self.api.submit_order(symbol=self.sym(symbol), notional=round(float(dollars), 2), side="buy",
                                   type="market", time_in_force="day")
@@ -176,6 +236,26 @@ def _session_only(bars):
     return out
 
 
+def _closes(bars):
+    """(end_ts, close) pairs for macd_climax from (ts, h, l, c, v) bars."""
+    return [(b[0], b[3]) for b in bars or []]
+
+
+def momentum_vote(x):
+    """Metals-robot rule: RSI above 65, Chandelier Exit on BUY, and the MACD histogram in a
+    red trough turning toward green (below zero, rising two bars). x: stock_ml.live_features()."""
+    rsi, hist, d1, d2, ce = x[0], x[4], x[5], x[6], x[7]
+    note = (f"RSI {rsi:.1f} CE {'BUY' if ce > 0 else 'SELL' if ce < 0 else '-'} "
+            f"hist {hist - d1 - d2:+.3g}>{hist - d1:+.3g}>{hist:+.3g}")
+    if not rsi > MOMENTUM_RSI:
+        return False, note + f" (RSI not above {MOMENTUM_RSI})"
+    if not ce > 0:
+        return False, note + " (Chandelier Exit not BUY)"
+    if not (hist < 0 and d1 > 0 and d2 > 0):
+        return False, note + " (MACD not a red trough turning green)"
+    return True, note
+
+
 # ============================================================= the floor
 class NYSETradingFloor:
     def __init__(self, broker, symbols_fn, blocked_fn=None, state_path=STATE_PATH, clock=time.time, kelly_fn=None):
@@ -195,7 +275,18 @@ class NYSETradingFloor:
             self.dollars = min(max(float(st.get("dollars", FLOOR_DOLLARS)), MIN_DOLLARS), MAX_DOLLARS)
         except (TypeError, ValueError):
             self.dollars = FLOOR_DOLLARS
-        self.open = st.get("open", {})          # symbol -> {t, avg, qty, peak}
+        self.open = st.get("open", {})          # symbol -> {t, avg, qty, peak, dollars}
+        self.sw = dict(SWITCH_DEFAULTS)
+        saved = st.get("switches") if isinstance(st.get("switches"), dict) else {}
+        for k, dflt in SWITCH_DEFAULTS.items():
+            v = saved.get(k)
+            if type(v) is type(dflt) and (k != "climax_mode" or v in (0, 1, 2)):
+                self.sw[k] = v
+        self.bank = {}                          # symbol -> time its BUY vote was banked
+        self._bars, self._bars_at, self._last_hunt = {}, {}, 0.0
+        self._exit_ok = 0.0                     # last time the Exit Desk read live positions
+        self._clock_at, self._is_open = 0.0, True
+        self._hours_said = None
         self._thread = None
         self.say("Floor Chair", "NYSE trading floor open. Brains take their seats. "
                  f"Engine: {ml.native().why}.")
@@ -210,7 +301,8 @@ class NYSETradingFloor:
     def _save_state(self):
         try:
             tmp = self.state_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"buying": self.buying, "dollars": self.dollars, "kelly": self.kelly, "open": self.open}))
+            tmp.write_text(json.dumps({"buying": self.buying, "dollars": self.dollars, "kelly": self.kelly, "open": self.open,
+                                       "switches": self.sw}))
             os.replace(tmp, self.state_path)
         except OSError as exc:
             LOG.warning("floor state not saved: %s", exc)
@@ -248,6 +340,64 @@ class NYSETradingFloor:
                  f"Kelly sizing OFF: every buy uses the dollar box (${self.dollars:,.2f}).")
         return self.kelly
 
+    SWITCH_TEXT = {
+        "buy_hours": ("Buying hours ON: buys only 10:00 AM - 3:15 PM Eastern on market days.",
+                      f"Buying hours OFF: buys from {OPEN_WAIT} minutes after the open until {CLOSE_STOP} minutes before the close."),
+        "climax1": ("Exit Desk sells at the 1st MACD green-bar climax.", None),
+        "climax2": ("Exit Desk sells at the 2nd MACD green-bar climax.", None),
+        "stop5": ("5% stop loss ON.", "5% stop loss OFF."),
+        "green_wave": ("Sell during current green wave ON.", "Sell during current green wave OFF."),
+        "rock_bottom": ("Buy only at rock bottom ON: BUY votes are banked for the next MACD red trough.",
+                        "Buy only at rock bottom OFF: BUY votes are bought right away."),
+    }
+
+    def set_switch(self, name, on):
+        """One dashboard strategy switch. The two climax switches exclude each other."""
+        if name not in self.SWITCH_TEXT or not isinstance(on, bool):
+            raise ValueError(f"unknown floor switch {name!r} or value {on!r}")
+        with self.lock:
+            if name in ("climax1", "climax2"):
+                n = int(name[-1])
+                if on:
+                    self.sw["climax_mode"] = n
+                elif self.sw["climax_mode"] == n:
+                    self.sw["climax_mode"] = 0
+            else:
+                self.sw[name] = on
+            if name == "rock_bottom" and not on:
+                self.bank.clear()
+            if name == "buy_hours":
+                self._hours_said = None
+            self._save_state()
+        text = self.SWITCH_TEXT[name][0 if on else 1]
+        if text is None:
+            text = ("Exit Desk keeps the other MACD climax switch." if self.sw["climax_mode"] else
+                    f"Both MACD climax switches OFF: Exit Desk is back on momentum fade, +{TAKE_PROFIT:.1%} take profit, "
+                    f"-{STOP_LOSS:.1%} stop, {TIME_CUT // 60} min cut.")
+        self.say("Floor Chair", text)
+
+    def exit_rule_text(self):
+        if self.sw["climax_mode"]:
+            return (f"MACD climax #{self.sw['climax_mode']}" + (", 5% stop loss" if self.sw["stop5"] else ", no stop loss"))
+        return f"momentum fade, +{TAKE_PROFIT:.1%} take profit, -{STOP_LOSS:.1%} stop, {TIME_CUT // 60} min cut"
+
+    def hours_ok(self):
+        return not self.sw["buy_hours"] or buy_hours_open(self.now())
+
+    def manages(self, symbol, qty=None, avg=None):
+        """True when the floor alone decides this position's sale (a MACD climax switch is ON),
+        so the main strategy's own exits leave it alone. False again if the Exit Desk has
+        stopped checking, or the position is bigger than the floor's own buy."""
+        sym = symbol.replace("-", ".")
+        with self.lock:
+            rec = self.open.get(sym) or self.open.get(sym.replace(".", "-"))
+            if not self.sw["climax_mode"] or not rec or self.now() - self._exit_ok > 90:
+                return False
+            dollars = rec.get("dollars")
+        if not dollars:
+            return False
+        return qty is None or avg is None or qty * avg <= dollars * 1.02 + 0.05
+
     def order_size(self, sym, equity):
         """(dollars, note) for one buy: Kelly fraction of equity when the switch is ON and the
         stock has an edge on record, otherwise the dashboard dollar box."""
@@ -269,6 +419,11 @@ class NYSETradingFloor:
     def snapshot(self):
         with self.lock:
             return {"enabled": self.buying, "kelly": self.kelly, "lines": list(self.lines), "open": dict(self.open),
+                    "switches": {"buy_hours": self.sw["buy_hours"], "climax1": self.sw["climax_mode"] == 1,
+                                 "climax2": self.sw["climax_mode"] == 2, "stop5": self.sw["stop5"],
+                                 "green_wave": self.sw["green_wave"], "rock_bottom": self.sw["rock_bottom"]},
+                    "hours_open": buy_hours_open(self.now()), "exit_rule": self.exit_rule_text(),
+                    "banked": sorted(self.bank),
                     "day_pnl": round(self.day_pnl, 2), "engine": ml.native().why,
                     "models": {n: (b is not None and bool(b.meta.get("useful"))) for n, b in self.brains.items()},
                     "settings": {"dollars": self.dollars, "take_profit_pct": TAKE_PROFIT * 100,
@@ -313,6 +468,15 @@ class NYSETradingFloor:
         if self.market_open is not True:
             self.say("Floor Chair", "Opening bell. The floor is in session.")
         self.market_open = True
+        hours = self.hours_ok()
+        if hours != self._hours_said:
+            self._hours_said = hours
+            if not hours:
+                self.say("Risk Manager", "Outside buying hours (10:00 AM - 3:15 PM Eastern); no buys. Exit Desk keeps selling.")
+            elif self.sw["buy_hours"]:
+                self.say("Risk Manager", "Buying hours are open: 10:00 AM - 3:15 PM Eastern.")
+        if not hours:
+            return
         if since is not None and since < OPEN_WAIT:
             return self.say("Risk Manager", f"First {OPEN_WAIT} minutes after the open are too wild; no buys yet.")
         if to_close is not None and to_close < CLOSE_STOP:
@@ -345,11 +509,7 @@ class NYSETradingFloor:
                 self.say("Risk Manager", f"{sym}: thin market right now ({prints} prints in 3 min), skipping (no buy).")
                 continue
             votes, notes = {}, {}
-            rsi, hist_d1, hist_d2, ce, d20 = x[0], x[5], x[6], x[7], x[14]
-            ok = 45 <= rsi <= 70 and hist_d1 > 0 and hist_d2 > 0 and ce > 0 and d20 > 0
-            votes["Momentum Brain"] = ok
-            notes["Momentum Brain"] = (f"RSI {rsi:.0f}, MACD hist {'rising' if hist_d1 > 0 and hist_d2 > 0 else 'not rising'}, "
-                                       f"Chandelier {'long' if ce > 0 else 'not long'}, {d20:+.2%} vs EMA20")
+            votes["Momentum Brain"], notes["Momentum Brain"] = momentum_vote(x)
             book = bsz / (bsz + asz) if bsz + asz > 0 else 0
             votes["Order Book Brain"] = book >= BOOK_MIN and flow >= FLOW_MIN
             notes["Order Book Brain"] = f"quote {book:.0%} size on bid, last 3 min {flow:.0%} buying ({prints} prints)"
@@ -367,13 +527,18 @@ class NYSETradingFloor:
                     votes[name] = p >= thr
                 else:
                     notes[name] += ", advisory only"
+            # Floor/ceiling only ever ADDS a BUY vote, when the price dipped to the floor.
+            lv = floor_ceiling.levels_from_bars(bars[sym])
+            pts, fwhy = floor_ceiling.buy_points(lv, mid)
+            if pts:
+                votes["Floor/Ceiling Brain"], notes["Floor/Ceiling Brain"] = True, fwhy
             score = sum(votes.values()) / max(len(votes), 1)
             candidates.append((score, sym, votes, notes))
         if not candidates:
             return self.say("Floor Chair", "No live NYSE data this round.")
         candidates.sort(key=lambda c: -c[0])
         for score, sym, votes, notes in candidates[:2]:
-            for who in ("Momentum Brain", "Order Book Brain") + MODEL_NAMES:
+            for who in ("Momentum Brain", "Order Book Brain") + MODEL_NAMES + ("Floor/Ceiling Brain",):
                 if who in notes:
                     verdict = "BUY" if votes.get(who) else ("no vote" if who not in votes else "WAIT")
                     self.say(who, f"{sym}: {notes[who]} -> {verdict}")
@@ -383,25 +548,71 @@ class NYSETradingFloor:
         n_yes = sum(votes.values())
         if not (votes["Order Book Brain"] and model_ok and n_yes > len(votes) / 2):
             return self.say("Floor Chair", f"Best is {sym} with {n_yes}/{len(votes)} votes. WAIT for a stronger setup.")
+        if self.sw["rock_bottom"]:
+            rb, rwhy = macd_climax.rock_bottom(_closes(bars[sym]))
+            self.say("Rock Bottom Brain", f"{sym}: {rwhy}")
+            if not rb:
+                self.bank.setdefault(sym, self.now())
+                return self.say("Floor Chair", f"BUY vote for {sym} banked. Waiting for the middle of the next MACD red trough to buy it.")
+        self._buy(sym, f"{n_yes}/{len(votes)} brains agree", bars[sym], quotes[sym][2])
+
+    def _buy(self, sym, why, bars, ask):
+        """Last checks, then the order. Shared by brain votes and banked rock-bottom buys."""
+        skip, cwhy = floor_ceiling.near_ceiling(floor_ceiling.levels_from_bars(bars), ask)
+        if skip:
+            self.say("Floor/Ceiling Brain", f"{sym}: {cwhy}")
+            return self.say("Floor Chair", f"{sym} has the votes but sits under its ceiling. WAIT.")
         ok, reason, size = self.risk_check(sym)
         self.say("Risk Manager", reason)
         if not ok:
             return self.say("Floor Chair", f"{sym} has the votes but risk says no. WAIT.")
         if not self.buying:
             return self.say("Floor Chair", f"{sym} gets a BUY vote, but floor buying is switched OFF on the dashboard.")
-        self.say("Floor Chair", f"BUY {sym}: {n_yes}/{len(votes)} brains agree. Sending ${size[0]:,.2f} order ({size[1]}).")
+        if not self.hours_ok():      # the round can start at 3:14 and finish after 3:15
+            return self.say("Risk Manager", f"Buying hours ended at 3:15 PM Eastern; {sym} not bought.")
+        self.say("Floor Chair", f"BUY {sym}: {why}. Sending ${size[0]:,.2f} order ({size[1]}).")
         try:
             done, line = self.broker.buy_notional(sym, size[0])
         except Exception as exc:
             done, line = False, str(exc)[:200]
+        self.bank.pop(sym, None)
         if done:
             with self.lock:
-                self.open[sym] = {"t": int(self.now()), "avg": None, "qty": None, "peak": 0.0}
+                self.open[sym] = {"t": int(self.now()), "avg": None, "qty": None, "peak": 0.0, "dollars": size[0]}
                 self._save_state()
-            self.say("Execution Desk", line + f". Exit Desk now watching it (momentum fade, +{TAKE_PROFIT:.1%} take profit, "
-                                              f"-{STOP_LOSS:.1%} stop, {TIME_CUT // 60} min cut).")
+            self.say("Execution Desk", line + f". Exit Desk now watching it ({self.exit_rule_text()}).")
         else:
             self.say("Execution Desk", "Order not placed: " + line)
+
+    def _fresh_bars(self, symbols):
+        """1-minute bars for held / banked stocks, refreshed at most every BARS_EVERY seconds."""
+        now = self.now()
+        due = [s for s in symbols if now - self._bars_at.get(s, 0) >= BARS_EVERY or s not in self._bars]
+        if due:
+            got = self.broker.bars(due)
+            for s in due:
+                self._bars[s], self._bars_at[s] = [b for b in got.get(s) or [] if b[0] <= now], now
+        return {s: self._bars[s] for s in symbols}
+
+    def hunt(self):
+        """"Buy only at rock bottom" ON: buy each banked vote in the middle of its next red trough."""
+        now = self.now()
+        self.bank = {s: t for s, t in self.bank.items() if now - t <= BANK_TTL}
+        if not (self.bank and self.sw["rock_bottom"] and self.buying and self.hours_ok()):
+            return
+        is_open, to_close, _ = self.broker.clock()
+        if not is_open or (to_close is not None and to_close < CLOSE_STOP):
+            return
+        for sym, bars in self._fresh_bars(list(self.bank)).items():
+            ok, why = macd_climax.rock_bottom(_closes(bars))
+            if not ok or now - bars[-1][0] > 90 or self.blocked_fn(sym):
+                continue
+            q = self.broker.quotes([sym]).get(sym)
+            if not q or q[0] <= 0 or q[2] <= 0 or (q[2] - q[0]) / ((q[0] + q[2]) / 2) > MAX_SPREAD:
+                continue
+            self.bank.pop(sym, None)
+            self.say("Rock Bottom Brain", f"{sym}: {why}")
+            return self._buy(sym, "banked brain vote reached its red trough", bars, q[2])   # one at a time
 
     def risk_check(self, sym):
         try:
@@ -438,12 +649,15 @@ class NYSETradingFloor:
     def exits(self):
         if not self.open:
             return
+        if not self._market_open():      # no sells into a closed market; positions wait for the bell
+            return
         try:
             held = self.broker.positions()
         except Exception as exc:
             LOG.warning("exit desk positions: %s", exc)
             return
-        now = self.now()
+        now = self._exit_ok = self.now()
+        climax = self.sw["climax_mode"]
         for sym, rec in list(self.open.items()):
             pos = held.get(sym) or held.get(sym.replace("-", "."))
             if pos is None:
@@ -461,7 +675,12 @@ class NYSETradingFloor:
             rec["peak"] = max(rec.get("peak") or 0.0, pct)
             age = now - rec["t"]
             why = None
-            if pct >= TAKE_PROFIT:
+            if climax:                   # a climax switch is ON: it alone decides (plus its 5% stop)
+                try:
+                    why = self._climax_exit(sym, rec, pos, pct, now)
+                except Exception as exc:
+                    LOG.warning("MACD climax check %s: %s", sym, exc)
+            elif pct >= TAKE_PROFIT:
                 why = f"Take profit at {pct:+.2%}"
             elif pct <= -STOP_LOSS:
                 why = f"Stop loss at {pct:+.2%}"
@@ -485,6 +704,47 @@ class NYSETradingFloor:
         with self.lock:
             self._save_state()   # peaks and fills survive a restart
 
+    def _market_open(self):
+        """Alpaca's clock, asked at most every 30 s; keeps the last answer if a call fails."""
+        now = self.now()
+        if now - self._clock_at >= 30:
+            try:
+                self._is_open = bool(self.broker.clock()[0])
+                self._clock_at = now
+            except Exception as exc:
+                LOG.warning("exit desk clock: %s", exc)
+        return self._is_open
+
+    def _climax_exit(self, sym, rec, pos, pct, now):
+        """Reason to sell now under the MACD climax switches, or None."""
+        if self.sw["stop5"] and pct <= -CLIMAX_STOP:
+            return f"5% stop loss at {pct:+.2%}"
+        bars = _closes(self._fresh_bars([sym])[sym])
+        if not bars:
+            return None
+        live = None
+        if macd_climax.histogram([c for _, c in bars] + [pos["price"]])[-1] > 0:
+            # Green wave under way: watch its peak on 5-second candles.
+            try:
+                live = macd_climax.live_closes([(t, 0, 0, 0, p) for t, p in self.broker.prints(sym)], now)
+            except Exception as exc:
+                LOG.debug("5 s candles %s: %s", sym, exc)
+        bought = max(rec["t"], bars[0][0])     # held longer than the bar history: count from its start
+        cur, mode = self.sw["green_wave"], self.sw["climax_mode"]
+        go, why, _ = macd_climax.climax_reached(bars, bought, mode, live, sell_current=cur)
+        if go and cur and self._sell_price(sym, pos["price"]) <= pos["avg"]:
+            # The current wave's climax is no profit: skip that wave, as if the switch were OFF.
+            go, why, _ = macd_climax.climax_reached(bars, bought, mode, live)
+        return f"{why}, {pct:+.2%}" if go else None
+
+    def _sell_price(self, sym, last):
+        """The live bid when it is sane, else the last price."""
+        try:
+            bid = self.broker.quotes([sym])[sym][0]
+            return bid if abs(bid / last - 1) <= MAX_SPREAD else last
+        except Exception:
+            return last
+
     # ---- background loop ----------------------------------------------------
     def start(self, round_every=60, exit_every=10):
         if self._thread and self._thread.is_alive():
@@ -498,6 +758,12 @@ class NYSETradingFloor:
                 except Exception as exc:
                     LOG.exception("exit desk failed")
                     self.say("Exit Desk", f"Check skipped after an error: {type(exc).__name__}")
+                try:
+                    if self.bank and time.time() - self._last_hunt >= 15:
+                        self._last_hunt = time.time()
+                        self.hunt()
+                except Exception as exc:
+                    LOG.warning("rock bottom hunt: %s", exc)
                 if time.time() - last_round >= round_every:
                     last_round = time.time()
                     try:
@@ -505,7 +771,8 @@ class NYSETradingFloor:
                     except Exception as exc:
                         LOG.exception("floor round failed")
                         self.say("Floor Chair", f"Round skipped after an error: {type(exc).__name__}: {str(exc)[:120]}")
-                time.sleep(exit_every)
+                # 5-second candles near a MACD peak need a check every 5 seconds.
+                time.sleep(min(exit_every, 5) if self.open and self.sw["climax_mode"] and self._is_open else exit_every)
 
         self._thread = threading.Thread(target=loop, name="nyse-trading-floor", daemon=True)
         self._thread.start()

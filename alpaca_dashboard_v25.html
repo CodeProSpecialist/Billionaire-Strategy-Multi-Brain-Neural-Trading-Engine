@@ -321,14 +321,16 @@ td.right, th.right { text-align: right; }
     </div>
 
     <!-- chart + table -->
-    <div style="display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px;">
+    <style>.os-split{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:12px}
+    @media(max-width:640px){.os-split{grid-template-columns:minmax(0,1fr)}}</style>
+    <div class="os-split">
       <div style="border:1px solid var(--border);border-radius:6px;background:var(--bg2);padding:6px 8px;min-width:0;">
         <div style="display:flex;justify-content:space-between;align-items:center;
                     gap:8px;margin-bottom:4px;font-size:11px;">
           <span id="os-chart-title" style="font-weight:700;letter-spacing:.03em;">—</span>
           <span id="os-chart-chips" style="display:flex;gap:6px;align-items:center;"></span>
         </div>
-        <canvas id="os-chart" data-h="340" style="width:100%;height:340px;display:block;"></canvas>
+        <canvas id="os-chart" data-h="436" style="width:100%;height:436px;display:block;"></canvas>
         <div id="os-chart-note" style="font-size:10px;color:var(--fg3);padding-top:4px;"></div>
       </div>
       <div id="os-tbl-wrap"
@@ -773,7 +775,7 @@ td.right, th.right { text-align: right; }
 <!-- ═══ NYSE TRADING FLOOR DIALOGUE (nyse_floor.py) ═══ -->
 <style>
 .nyf-sub{color:var(--fg3);font-size:13px;line-height:1.5;padding:10px 14px 0}
-.nyf-sw{display:flex;align-items:center;gap:10px;padding:10px 14px}
+.nyf-sw{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 14px}
 .nyf-switch{position:relative;width:48px;height:26px;flex:none}
 .nyf-switch input{opacity:0;width:0;height:0}
 .nyf-slider{position:absolute;inset:0;background:#3a4256;border-radius:26px;cursor:pointer;transition:.2s}
@@ -789,6 +791,10 @@ td.right, th.right { text-align: right; }
 .nyf-t{color:var(--fg3);font-family:'SF Mono',Consolas,monospace;font-size:12px}
 .nyf-who{color:#e3b341;font-weight:600}
 .nyf-who.buy{color:#3fb950}.nyf-who.exit{color:#58a6ff}
+.nyf-opts{border-top:1px solid var(--border);margin-top:4px;padding:10px 14px 14px}
+.nyf-opts h3{margin:12px 0 4px;font-size:14px;color:var(--fg)}
+.nyf-opts p{margin:4px 0 8px;color:var(--fg3);font-size:13px;line-height:1.5}
+.nyf-opt{display:flex;align-items:center;gap:10px;padding:6px 0;font-weight:700;font-size:12px;letter-spacing:.02em;cursor:pointer}
 @media(max-width:640px){.nyf-row{grid-template-columns:1fr}}
 </style>
 <div class="card full-row" id="nyseFloorCard" style="margin-top:10px;">
@@ -801,7 +807,7 @@ td.right, th.right { text-align: right; }
   <div class="nyf-sw">
     <label class="nyf-switch"><input type="checkbox" id="nyfToggle" disabled><span class="nyf-slider"></span></label>
     <span id="nyfStatus">Unavailable</span>
-    <span style="margin-left:auto;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fg2)">
+    <span style="margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--fg2)">
       <label for="nyfDollars">Buy order $ per order</label>
       <input class="inp" id="nyfDollars" type="number" step="0.01" min="1" max="10000" value="1.00"
         style="width:90px" title="Dollar amount of each floor buy order (fractional shares). $1 minimum.">
@@ -813,6 +819,29 @@ td.right, th.right { text-align: right; }
     </span>
   </div>
   <div id="nyfFeed"></div>
+  <div class="nyf-opts">
+    <p style="color:#f0c674;font-weight:600;margin-top:0">These switches affect how the NYSE trading floor trades.</p>
+    <h3>When the floor buys</h3>
+    <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="buy_hours" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="buy_hours">Buying hours 10:00 AM – 3:15 PM Eastern: —</span></label>
+    <p>Profit window strategy: stocks are bought only after the first 30 minutes of market opening noise has passed —
+      10:00 AM to 3:15 PM Eastern Time, on market days (holidays skipped; stops early on half days).
+      Switched OFF, the floor may buy from 5 minutes after the open until 20 minutes before the close.
+      Selling is never limited by these hours.</p>
+    <h3>How the floor sells</h3>
+    <p>With a climax switch ON, floor-bought positions are sold only at a MACD green-bar climax (top of the green
+      histogram swing, before the next red trough), at a profit or a loss. Bought mid green wave? That wave is skipped,
+      unless "Sell during current green wave" is ON: then its climax is sold if it is a profit. Only one climax switch
+      can be ON. Near the peak the floor switches to 5-second candles. The 5% stop loss works only while a climax
+      switch is ON. With both climax switches OFF the floor uses its percent take profit, stop, momentum fade and time cut.
+      The robot's 3:45 PM closing sweep and SELL ALL always apply.</p>
+    <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="climax1" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="climax1">1st MACD climax: —</span></label>
+    <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="climax2" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="climax2">2nd MACD climax: —</span></label>
+    <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="stop5" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="stop5">5% stop loss: —</span></label>
+    <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="green_wave" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="green_wave">Sell during current green wave: —</span></label>
+    <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="rock_bottom" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="rock_bottom">Buy only at rock bottom: —</span></label>
+    <p style="margin-bottom:0">Buy only at rock bottom: the brains still vote as normal, but a BUY vote is banked instead of placed.
+      The floor buys it in the middle of the next MACD red trough (deepest bar turning up, price at the trough low).</p>
+  </div>
 </div>
 
 <!-- ═══ BRAIN ROOM — TRADING FLOOR (terminal + command console) ═══ -->
@@ -2279,15 +2308,16 @@ function _drawPositionChart(canvas, d) {
     return;
   }
 
-  // Panes: price on top, MACD (lines + histogram) below. Header band at the
+  // Panes: price on top, RSI(14) under it, then MACD (lines + histogram). Header band at the
   // very top carries the CE / RSI legend the way TradingView prints it.
   const padL = 6, padR = 58, hdrH = 16, padT = hdrH + 6;
-  const macdH = Math.max(58, Math.round(cssH * 0.26));
   const gap = 16;
-  const priceH = cssH - padT - gap - macdH - 14;
+  const rsiH = Math.max(60, Math.round(cssH * 0.18));
+  const macdH = Math.max(58, Math.round((cssH - rsiH - gap) * 0.26));
+  const priceH = cssH - padT - gap - rsiH - gap - macdH - 14;
   const W = cssW - padL - padR;
   const n = bars.length;
-  const bw = Math.max(1.2, W / n);
+  const bw = W / n;
   const body = Math.max(1, Math.min(6, bw * 0.62));
   const MACD_BLUE = '#2962ff', MACD_ORANGE = '#ff6d00';
 
@@ -2456,8 +2486,43 @@ function _drawPositionChart(canvas, d) {
     ctx.fillText(txt, lx + 4.5, ly + 9.5);
   }
 
+  // ── RSI(14) pane, fixed 0-100 scale with 30 / 50 / 70 guides ───────────
+  const rTop = padT + priceH + gap;
+  const yR = v => rTop + rsiH - (Math.max(0, Math.min(100, v)) / 100) * rsiH;
+  const RSI_PURPLE = '#b388ff';
+  ctx.fillStyle = RSI_PURPLE; ctx.globalAlpha = 0.07;
+  ctx.fillRect(padL, yR(70), W, yR(30) - yR(70));
+  ctx.globalAlpha = 1;
+  ctx.font = '9px ui-monospace,monospace'; ctx.lineWidth = 1;
+  for (const [g, col] of [[70, C.red], [50, C.fg3], [30, C.green]]) {
+    const y = Math.round(yR(g)) + 0.5;
+    ctx.save();
+    ctx.setLineDash([3, 4]); ctx.strokeStyle = col; ctx.globalAlpha = 0.6;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + W, y); ctx.stroke();
+    ctx.restore();
+    if (rsiNow == null || Math.abs(yR(rsiNow) - y) > 10) {
+      ctx.fillStyle = C.fg3; ctx.fillText(String(g), padL + W + 5, y + 3);
+    }
+  }
+  const rser = d.rsi_series || [];
+  ctx.strokeStyle = RSI_PURPLE; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  let rsiOn = false;
+  for (let i = 0; i < Math.min(rser.length, n); i++) {
+    if (rser[i] == null) { rsiOn = false; continue; }
+    if (rsiOn) ctx.lineTo(xI(i), yR(rser[i]));
+    else { ctx.moveTo(xI(i), yR(rser[i])); rsiOn = true; }
+  }
+  ctx.stroke();
+  ctx.fillStyle = C.fg3;
+  ctx.fillText('RSI 14', padL + 2, rTop + 9);
+  if (rsiNow != null) {
+    ctx.fillStyle = RSI_PURPLE;
+    ctx.fillText(rsiNow.toFixed(1), padL + W + 5, yR(rsiNow) + 3);
+  }
+
   // ── MACD pane: histogram + MACD/signal lines ───────────────────────────
-  const mTop = padT + priceH + gap;
+  const mTop = rTop + rsiH + gap;
   const hist = d.hist || [];
   const mline = d.macd || [];
   const sline = d.macd_signal || [];
@@ -2691,7 +2756,7 @@ function renderPositionCharts(charts) {
           <span style="font-weight:700;letter-spacing:.03em;">${c.symbol}</span>
           <span id="chip-${c.symbol}" style="display:flex;gap:6px;align-items:center;"></span>
         </div>
-        <canvas id="cv-${c.symbol}" data-h="300" style="width:100%;height:300px;display:block;"></canvas>
+        <canvas id="cv-${c.symbol}" data-h="390" style="width:100%;height:390px;display:block;"></canvas>
       </div>`).join('');
   }
   for (const c of list) {
@@ -3624,6 +3689,9 @@ function renderDecisions(list) {
 
 
 // ═══ NYSE Trading Floor Dialogue ═══
+const NYF_SW = {buy_hours: 'Buying hours 10:00 AM – 3:15 PM Eastern', climax1: '1st MACD climax', climax2: '2nd MACD climax',
+  stop5: '5% stop loss', green_wave: 'Sell during current green wave', rock_bottom: 'Buy only at rock bottom'};
+const __nyfSwSaving = {};
 let __nyfKey = '', __nyfSaving = false, __nyfDollarsDirty = false, __nyfKellySaving = false;
 function renderNyseFloor(f) {
   const tg = document.getElementById('nyfToggle'), st = document.getElementById('nyfStatus');
@@ -3639,11 +3707,19 @@ function renderNyseFloor(f) {
     kt.checked = k === true; kt.disabled = k == null;
     document.getElementById('nyfKellyStatus').textContent = k ? 'KELLY ON' : 'KELLY OFF';
   }
+  document.querySelectorAll('[data-nyfsw]').forEach(el => {
+    const n = el.dataset.nyfsw, v = f && f.switches ? f.switches[n] : null;
+    if (Date.now() < (__nyfSwSaving[n] || 0)) return;
+    el.checked = v === true; el.disabled = v == null;
+    let txt = v == null ? '—' : v ? (n.startsWith('climax') ? 'SELL ON' : 'ON') : 'OFF';
+    if (n === 'buy_hours' && v) txt += f.hours_open ? ' (open now)' : ' (closed now)';
+    if (n === 'rock_bottom' && v && (f.banked || []).length) txt += ' (waiting: ' + f.banked.join(', ') + ')';
+    document.querySelector('[data-nyfsw-text="' + n + '"]').textContent = NYF_SW[n] + ': ' + txt;
+  });
   if (f && f.settings) {
     const c = f.settings;
     document.getElementById('nyfSub').textContent = 'Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains discuss the next ' +
-      'stock buy every minute. When they agree the floor buys ' + (f.kelly ? 'a Kelly-sized amount ($' + Number(c.dollars).toFixed(2) + ' without trade history)' : '$' + Number(c.dollars).toFixed(2)) + ', and the Exit Desk sells for profit (momentum fade, +' +
-      Number(c.take_profit_pct).toFixed(1) + '% take profit, -' + Number(c.stop_loss_pct).toFixed(1) + '% stop, ' + c.time_cut_min + ' min cut).';
+      'stock buy every minute. When they agree the floor buys ' + (f.kelly ? 'a Kelly-sized amount ($' + Number(c.dollars).toFixed(2) + ' without trade history)' : '$' + Number(c.dollars).toFixed(2)) + ', and the Exit Desk sells for profit (' + f.exit_rule + ').';
     const box$ = document.getElementById('nyfDollars');
     if (box$ && document.activeElement !== box$ && !__nyfDollarsDirty) box$.value = Number(c.dollars).toFixed(2);
     const open = Object.keys(f.open || {}).length;
@@ -3671,6 +3747,12 @@ function renderNyseFloor(f) {
 document.addEventListener('DOMContentLoaded', () => {
   const tg = document.getElementById('nyfToggle');
   if (!tg) return;
+  document.querySelectorAll('[data-nyfsw]').forEach(el => el.addEventListener('change', () => {
+    const n = el.dataset.nyfsw;
+    __nyfSwSaving[n] = Date.now() + 2500;
+    document.querySelector('[data-nyfsw-text="' + n + '"]').textContent = NYF_SW[n] + ': saving…';
+    send({type: 'nyse_floor_switch', name: n, enabled: el.checked});
+  }));
   const kt = document.getElementById('nyfKelly');
   kt.addEventListener('change', () => {
     __nyfKellySaving = true;

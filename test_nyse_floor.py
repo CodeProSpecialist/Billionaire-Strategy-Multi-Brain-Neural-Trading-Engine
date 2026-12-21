@@ -7,6 +7,15 @@ import nyse_floor as nf
 import stock_ml as ml
 
 
+def et(y, mo, d, h, mi, s=0):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime(y, mo, d, h, mi, s, tzinfo=ZoneInfo("America/New_York")).timestamp()
+
+
+NOON = et(2026, 12, 21, 12, 0)    # a Monday market day, inside buying hours
+
+
 def make_bars(n=700, drift=0.0005, seed=1, start=1765200000):
     r = np.random.default_rng(seed)
     c = 100 * np.exp(np.cumsum(r.normal(drift, 0.001, n)))
@@ -85,8 +94,9 @@ class YesBrain:
     def score(self, x): return self.p
 
 
-def floor(tmp_path, broker, buying=True, brains=(0.9, 0.9, 0.9)):
-    f = nf.NYSETradingFloor(broker, lambda: ["AAPL", "MSFT"], state_path=tmp_path / "s.json")
+def floor(tmp_path, broker, buying=True, brains=(0.9, 0.9, 0.9), climax=0):
+    f = nf.NYSETradingFloor(broker, lambda: ["AAPL", "MSFT"], state_path=tmp_path / "s.json", clock=lambda: NOON)
+    f.sw["climax_mode"] = climax          # 0: the percent / time exits
     f.load_models = lambda: None
     f.brains = {n: (YesBrain(p) if p is not None else None) for n, p in zip(nf.MODEL_NAMES, brains)}
     f.buying = buying
@@ -207,7 +217,7 @@ def test_order_amount_box_saves_and_validates(tmp_path):
     for bad in (0.5, 20000, "abc"):
         with pytest.raises(ValueError):
             f.set_dollars(bad)
-    g = nf.NYSETradingFloor(b, lambda: ["AAPL"], state_path=tmp_path / "s.json")
+    g = nf.NYSETradingFloor(b, lambda: ["AAPL"], state_path=tmp_path / "s.json", clock=lambda: NOON)
     assert g.dollars == 25.5
     g.load_models = lambda: None
     g.brains = {n: YesBrain() for n in nf.MODEL_NAMES}
@@ -250,3 +260,195 @@ def test_cash_minus_reserve_caps_every_size(tmp_path, kelly, cash, bp, expect):
         assert not b.orders and "reserve" in text(f)
     else:
         assert b.orders[-1][1] == pytest.approx(expect) and "trimmed" in text(f)
+
+
+# ------------------------------------------------ metals-robot stock strategy
+def test_buy_hours_calendar():
+    ok = nf.buy_hours_open
+    assert not ok(et(2026, 12, 21, 9, 59, 59)) and ok(et(2026, 12, 21, 10, 0))
+    assert ok(et(2026, 12, 21, 15, 14, 59)) and not ok(et(2026, 12, 21, 15, 15))
+    assert ok(et(2026, 7, 21, 10, 0)) and not ok(et(2026, 7, 21, 9, 59))      # daylight time
+    assert not ok(et(2026, 12, 19, 12, 0)) and not ok(et(2026, 12, 25, 11, 0))   # Saturday, Christmas
+    assert ok(et(2026, 11, 27, 12, 30)) and not ok(et(2026, 11, 27, 13, 30))   # half day
+
+
+@pytest.mark.parametrize("h,m,on,buys", [(9, 45, True, 0), (10, 0, True, 1), (15, 15, True, 0),
+                                         (9, 45, False, 1), (15, 15, False, 1)])
+def test_buy_hours_switch_gates_floor_buys(tmp_path, h, m, on, buys):
+    b = FakeBroker(make_bars())
+    f = floor(tmp_path, b)
+    f.now = lambda: et(2026, 12, 21, h, m)
+    f.set_switch("buy_hours", on)
+    f.round()
+    assert len(b.orders) == buys
+
+
+def test_round_that_runs_past_315_does_not_buy(tmp_path):
+    b = FakeBroker(make_bars())
+    f = floor(tmp_path, b)
+    f.now = lambda: et(2026, 12, 21, 15, 14, 50)
+    real = b.trades
+    def slow(sym, seconds=180):
+        f.now = lambda: et(2026, 12, 21, 15, 15, 2)
+        return real(sym)
+    b.trades = slow
+    f.round()
+    assert not b.orders and "ended at 3:15" in text(f)
+
+
+def test_exits_run_outside_buy_hours(tmp_path):
+    b = FakeBroker(make_bars())
+    b.held["AAPL"] = {"qty": 1.0, "avg": 100.0, "price": 94.9}
+    f = floor(tmp_path, b, climax=1)
+    f.now = lambda: et(2026, 12, 21, 15, 40)
+    f.open["AAPL"] = {"t": f.now() - 60, "avg": None, "qty": None, "peak": 0.0, "dollars": 100.0}
+    f.exits()
+    assert b.sold == ["AAPL"] and "5% stop loss" in text(f)
+
+
+def test_switch_defaults_exclusive_and_saved(tmp_path):
+    b = FakeBroker(make_bars())
+    f = nf.NYSETradingFloor(b, lambda: [], state_path=tmp_path / "s.json")
+    assert f.snapshot()["switches"] == {"buy_hours": True, "climax1": True, "climax2": False, "stop5": True,
+                                        "green_wave": True, "rock_bottom": False}
+    f.set_switch("climax2", True); f.set_switch("climax1", False); f.set_switch("buy_hours", False)
+    for bad in (("nope", True), ("stop5", "yes"), ("climax_mode", True)):
+        with pytest.raises(ValueError):
+            f.set_switch(*bad)
+    g = nf.NYSETradingFloor(b, lambda: [], state_path=tmp_path / "s.json").snapshot()["switches"]
+    assert g["climax2"] and not g["climax1"] and not g["buy_hours"]
+
+
+def wave(n=300, period=40, end=NOON):
+    c = [100 + 2 * np.sin(2 * np.pi * i / period) for i in range(n)]
+    return [(int(end) - 60 * (n - 1 - i), c[i] + .01, c[i] - .01, float(c[i]), 1000.0) for i in range(n)]
+
+
+def replay(tmp_path, bought_in, green_wave=True, mode=1, avg=None):
+    """Buy at the first bar after 100 whose histogram is `bought_in`, then walk minute by minute."""
+    import macd_climax as mc
+    bars = wave()
+    h = mc.histogram([x[3] for x in bars])
+    i = next(k for k in range(100, 200) if (h[k] > 0) == (bought_in == "green") and h[k] > h[k - 1]
+             and (h[k - 1] > 0) == (bought_in == "green"))
+    b = FakeBroker(bars)
+    f = floor(tmp_path, b, climax=mode)
+    f.sw["green_wave"] = green_wave
+    b.held["AAPL"] = {"qty": 1.0, "avg": avg or bars[i][3], "price": bars[i][3]}
+    f.open["AAPL"] = {"t": bars[i][0], "avg": None, "qty": None, "peak": 0.0, "dollars": 100.0}
+    b.quote = (0, 0, 0, 0)
+    for k in range(i + 1, len(bars)):
+        t = bars[k][0]
+        f.now = lambda t=t: t
+        b.b, b.held["AAPL"]["price"] = bars[:k + 1], bars[k][3]
+        f.exits()
+        if b.sold:
+            return i, k, h, f
+    return i, None, h, f
+
+
+def test_red_trough_buy_sells_at_first_then_second_climax(tmp_path):
+    i, k, h, f = replay(tmp_path, "red")
+    assert h[k] > 0 and h[k] < h[k - 1] and "MACD green-bar climax #1" in text(f)
+    _, k2, _, _ = replay(tmp_path, "red", mode=2)
+    assert k2 > k and any(x <= 0 for x in h[k:k2])
+
+
+def test_green_wave_switch(tmp_path):
+    i, k, h, _ = replay(tmp_path, "green")
+    assert all(x > 0 for x in h[i:k + 1])                       # sold at the wave it was bought in
+    _, k2, _, _ = replay(tmp_path, "green", green_wave=False)
+    assert any(x <= 0 for x in h[i:k2])                         # that wave skipped
+    _, k3, _, _ = replay(tmp_path, "green", avg=103.0)
+    assert any(x <= 0 for x in h[i:k3])                         # no profit at that climax: skipped too
+
+
+def test_five_second_candles_catch_the_peak(tmp_path):
+    import macd_climax as mc
+    bars = wave()
+    h = mc.histogram([x[3] for x in bars])
+    k = next(k for k in range(150, 250) if h[k] > 0 and h[k - 1] <= 0) + 2
+    bars = bars[:k + 1]
+    t, last = bars[-1][0], bars[-1][3]
+    b = FakeBroker(bars)
+    b.held["AAPL"] = {"qty": 1.0, "avg": 90.0, "price": last}
+    f = floor(tmp_path, b, climax=1)
+    f.now = lambda: t + 21
+    f.open["AAPL"] = {"t": t - 600, "avg": None, "qty": None, "peak": 0.0, "dollars": 100.0}
+    b.prints = lambda s: [(t + 1, last + .5), (t + 6, last + 1), (t + 11, last + 1.5), (t + 16, last + 2)]
+    f.exits()
+    assert not b.sold
+    b.prints = lambda s: [(t + 1, last + 2), (t + 6, last + 1.5), (t + 11, last + .5), (t + 16, last - .5)]
+    f.exits()
+    assert b.sold == ["AAPL"] and "5 s candles" in text(f)
+
+
+def test_no_climax_or_stop_sell_while_market_closed(tmp_path):
+    b = FakeBroker(make_bars())
+    b.clock = lambda: (False, None, None)
+    b.held["AAPL"] = {"qty": 1.0, "avg": 100.0, "price": 80.0}
+    f = floor(tmp_path, b, climax=1)
+    f.open["AAPL"] = {"t": NOON, "avg": None, "qty": None, "peak": 0.0, "dollars": 100.0}
+    f.exits()
+    assert not b.sold and "AAPL" in f.open
+
+
+def test_rock_bottom_banks_then_buys_in_red_trough(tmp_path):
+    import macd_climax as mc
+    b = FakeBroker(make_bars())
+    f = floor(tmp_path, b, climax=1)
+    f.sw["rock_bottom"] = True
+    f.round()
+    assert not b.orders and len(f.bank) == 1 and "banked" in text(f)
+    bars, bought = wave(), None
+    for k in range(100, 300):
+        f.now = lambda t=bars[k][0]: t
+        f.bank = {s: bars[k][0] for s in f.bank}
+        b.b = bars[:k + 1]
+        c = bars[k][3]
+        b.quote = (c - .01, 900, c + .01, 100)
+        f.hunt()
+        if b.orders:
+            bought = k
+            break
+    assert bought and mc.rock_bottom([(x[0], x[3]) for x in bars[:bought + 1]])[0]
+    assert not f.bank and len(b.orders) == 1
+
+
+def test_momentum_rule_is_the_metals_rule():
+    x = np.zeros(44)
+    x[0], x[4], x[5], x[6], x[7] = 66, -0.001, 0.0002, 0.0001, 1
+    assert nf.momentum_vote(x)[0]
+    for i, v in ((0, 65), (4, 0.001), (5, -0.1), (6, -0.1), (7, -1)):
+        y = x.copy(); y[i] = v
+        assert not nf.momentum_vote(y)[0]
+
+
+def test_floor_ceiling_vote_and_skip(tmp_path, monkeypatch):
+    import floor_ceiling as fc
+    lv = {"floor": 100.5, "ceiling": 110.0, "last_close": 100.0}
+    monkeypatch.setattr(fc, "levels_from_bars", lambda bars: lv)
+    b = FakeBroker(make_bars())
+    f = floor(tmp_path, b)
+    f.round()
+    assert "Floor/Ceiling Brain: AAPL: dipped to the floor" in text(f) and len(b.orders) == 1
+    lv.update(floor=90.0, ceiling=100.1)
+    b2 = FakeBroker(make_bars())
+    g = floor(tmp_path / "x", b2)
+    g.round()
+    assert not b2.orders and "near the resistance ceiling" in text(g)
+
+
+def test_manages_only_live_floor_positions(tmp_path):
+    b = FakeBroker(make_bars())
+    f = floor(tmp_path, b, climax=1)
+    f.round()
+    sym = b.orders[0][0]
+    assert not f.manages(sym)                 # Exit Desk has not checked yet
+    f.exits()
+    assert f.manages(sym, 0.01, 100.0) and not f.manages(sym, 5, 100.0) and not f.manages("TSLA")
+    f.now = lambda: NOON + 91
+    assert not f.manages(sym)                 # Exit Desk stopped checking: main exits take over
+    f.now = lambda: NOON
+    f.sw["climax_mode"] = 0
+    assert not f.manages(sym)

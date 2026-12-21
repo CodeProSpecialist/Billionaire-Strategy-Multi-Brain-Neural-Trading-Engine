@@ -47,7 +47,7 @@ Beside it runs a second desk, the **NYSE Trading Floor**: once a minute a Moment
 | **Regimes that trade** | Bull and sideways only, using the **identical** rule. Bear and panic buy nothing |
 | **Exit signal** | Playbook 2% stop / 3% target, plus the chandelier ATR trail, profit-monitor giveback, round-trip rescue, hard stop and the 3:45pm sweep — none of them gated by the buy window |
 | **Sizing** | One-third Kelly from each stock's own trade record (dashboard switch, on by default), ATR risk sizing otherwise; **every buy is capped to available cash / buying power minus a $5 reserve** |
-| **NYSE Trading Floor** | Second desk: Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains vote each minute; dollar-box or Kelly sizing; exits on +0.6% / −0.6% / momentum fade / 15 min. **Buying starts OFF** |
+| **NYSE Trading Floor** | Second desk: Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains vote each minute; dollar-box or Kelly sizing; buys 10:00 AM – 3:15 PM Eastern (switch); exits at the MACD green-bar climax or a 5% stop. **Buying starts OFF** |
 | **Hold time** | Minutes, not days — most winners are 5-minute moves; a runner is allowed up to an hour while RSI stays elevated |
 | **Overnight** | Anything green by a penny is sold before the bell; losers may carry up to two trading days |
 | **Data** | Alpaca IEX daily bars (fast path), yfinance for intraday 1m/5m and fallback |
@@ -216,7 +216,7 @@ Equity, exposure, open count, unrealized P&L, and a best/worst line, with the le
 
 ### Position Charts — 1m candles, Chandelier Exit, MACD, RSI
 
-The heart of the UI, and the tile that mirrors a TradingView layout. Each owned position gets live 1-minute candlesticks with the Chandelier Exit (22,3) step line drawn in its active direction, **Buy** and **Sell** flags printed at every CE flip, the MACD(12,26,9) histogram with both lines underneath, and the live RSI(14) read in the header. Symbols the robot is watching but does not own are rendered too, tagged `WATCHING TO BUY`.
+The heart of the UI, and the tile that mirrors a TradingView layout. Each owned position gets live 1-minute candlesticks with the Chandelier Exit (22,3) step line drawn in its active direction, **Buy** and **Sell** flags printed at every CE flip, an **RSI(14) graph** under the candles (0–100, with 30 / 50 / 70 guide lines), and the MACD(12,26,9) histogram with both lines below that. Symbols the robot is watching but does not own are rendered too, tagged `WATCHING TO BUY`.
 
 ![Position charts](docs/images/09-position-charts.png)
 
@@ -496,15 +496,17 @@ A second buying desk that runs beside the main strategy. Every minute during the
 
 | Brain | What it looks at |
 |---|---|
-| **Momentum Brain** | RSI 45–70, MACD histogram rising two bars, Chandelier Exit long, price above EMA20 |
-| **Order Book Brain** | share of size on the bid in the live IEX quote (≥ 55%) and share of buying in the last 3 minutes of prints by the tick rule (≥ 55%) |
+| **Momentum Brain** | RSI above 65, Chandelier Exit on BUY, and the MACD histogram in a red trough turning green (below zero, rising two bars) |
+| **Order Book Brain** | share of size on the bid in the live IEX quote (≥ 60%) and share of buying in the last 3 minutes of prints by the tick rule (≥ 55%) |
 | **XGBoost Brain** | gradient-boosted trees trained on 1-minute history |
 | **TensorFlow Brain** | neural network trained on the same history |
 | **scikit-learn Brain** | histogram gradient boosting trained on the same history |
-| **Risk Manager** | no buys the first 5 or last 20 minutes of the session; pattern-day-trader guard (accounts under $25,000 with 3 day trades); max 3 floor positions; $50 daily loss limit; thin markets (spread > 0.30% or < 20 prints in 3 minutes); blacklist; already-held stocks; and the cash cap below |
+| **Floor/Ceiling Brain** | support / resistance from the last 20 one-minute bars. Adds one BUY vote when the price dips to its floor, and skips a buy when the ask is in the top 10% of the range, right under the ceiling |
+| **Rock Bottom Brain** | with **Buy only at rock bottom** ON, banks each BUY vote (up to 4 hours) and buys it in the middle of the next MACD red trough |
+| **Risk Manager** | **buying hours 10:00 AM – 3:15 PM Eastern** (switch); no buys the first 5 or last 20 minutes of the session; pattern-day-trader guard (accounts under $25,000 with 3 day trades); max 3 floor positions; $50 daily loss limit; thin markets (spread > 0.30% or < 20 prints in 3 minutes); blacklist; already-held stocks; and the cash cap below |
 | **Floor Chair** | buys only when the Order Book Brain agrees, a voting model brain agrees (or Momentum when no model can vote), and a majority of voting brains agree |
 | **Execution Desk** | fractional market buy |
-| **Exit Desk** | sells on +0.6% take profit, −0.6% stop, momentum fade (peaked ≥ +0.25% then gave back 0.20%), or a 15-minute time cut. Keeps managing open floor positions even with buying OFF |
+| **Exit Desk** | with a MACD climax switch ON (the default): sells only at that green-bar climax or the 5% stop loss. With both climax switches OFF: +0.6% take profit, −0.6% stop, momentum fade (peaked ≥ +0.25% then gave back 0.20%), or a 15-minute time cut. Keeps managing open floor positions even with buying OFF |
 
 ### Controls on the tile
 
@@ -514,7 +516,24 @@ A second buying desk that runs beside the main strategy. Every minute during the
 | **Buy order $ per order** + **Save** | Dollar amount of each floor buy. **$1 default**, $1–$10,000 |
 | **KELLY ON / OFF** | ON: each buy is one-third Kelly of equity from that stock's own closed-trade record, capped at 5% per position. Stocks with fewer than 10 closed trades, or no edge on record, use the dollar box. **Starts OFF** |
 
-Every order size, from the box or from Kelly, is trimmed to available cash / buying power minus the $5 reserve, and the dialogue shows the arithmetic. All three controls are saved in `nyse_floor_state.json` and survive restarts. The header badge shows open floor positions and today's floor P/L.
+### Strategy switches
+
+The same stock strategy and rules as the Kalshi metals robot. All are saved in `nyse_floor_state.json`.
+
+| Switch | Starts | What it does |
+|---|---|---|
+| **Buying hours 10:00 AM – 3:15 PM Eastern** | ON | The floor buys only in these hours, on NYSE market days (`pandas_market_calendars`: holidays skipped, stops early on half days). OFF: from 5 minutes after the open until 20 minutes before the close. Never limits selling |
+| **1st MACD climax** | ON | Sell at the top of the first MACD green-bar wave after the buy, at a profit or a loss |
+| **2nd MACD climax** | OFF | Sell at the second wave instead. Only one climax switch can be ON |
+| **5% stop loss** | ON | Sell 5% under the entry price. Works only while a climax switch is ON |
+| **Sell during current green wave** | ON | Bought mid green wave: sell at that wave's climax if it is a profit. OFF: skip that wave |
+| **Buy only at rock bottom** | OFF | Bank BUY votes and buy in the middle of the next MACD red trough |
+
+The climax is read on 1-minute bars; while the histogram is green the Exit Desk also checks 5-second candles every 5 seconds. With a climax switch ON there is no time cut, so a floor position can be held for hours. The main strategy's own profit monitor and stops leave floor positions to the Exit Desk, but the 3:45 PM closing sweep, the stale-position exit and **SELL ALL** still apply. If the Exit Desk stops checking for 90 seconds, the main strategy's exits take over.
+
+These hours apply to the NYSE Trading Floor. The main strategy keeps its own 10:30–11:30 AM [deployment window](#primary-deployment-one-hour-buy-window).
+
+Every order size, from the box or from Kelly, is trimmed to available cash / buying power minus the $5 reserve, and the dialogue shows the arithmetic. These three controls are saved in `nyse_floor_state.json` and survive restarts. The header badge shows open floor positions and today's floor P/L.
 
 ### How the models learn
 
@@ -530,13 +549,13 @@ The feature and order-flow math runs in a **C++23** engine (`cpp/stock_engine.cp
 | `NYSE_FLOOR_MAX_OPEN` | `3` | Floor positions open at once |
 | `NYSE_FLOOR_MAX_DAILY_LOSS` | `50` | Floor stops buying for the day after this loss ($) |
 | `NYSE_FLOOR_CASH_RESERVE` | `5` | Cash kept back from every floor buy ($) |
-| `NYSE_FLOOR_TAKE_PROFIT_PCT` | `0.6` | Take profit (%) |
-| `NYSE_FLOOR_STOP_LOSS_PCT` | `0.6` | Stop loss (%) |
-| `NYSE_FLOOR_FADE_ARM_PCT` / `NYSE_FLOOR_FADE_GIVEBACK_PCT` | `0.25` / `0.20` | Momentum-fade exit (%) |
-| `NYSE_FLOOR_TIME_CUT_MIN` | `15` | Time cut (minutes) |
+| `NYSE_FLOOR_TAKE_PROFIT_PCT` | `0.6` | Take profit (%), both climax switches OFF |
+| `NYSE_FLOOR_STOP_LOSS_PCT` | `0.6` | Stop loss (%), both climax switches OFF |
+| `NYSE_FLOOR_FADE_ARM_PCT` / `NYSE_FLOOR_FADE_GIVEBACK_PCT` | `0.25` / `0.20` | Momentum-fade exit (%), both climax switches OFF |
+| `NYSE_FLOOR_TIME_CUT_MIN` | `15` | Time cut (minutes), both climax switches OFF |
 | `NYSE_FLOOR_SCAN` | `12` | Symbols scored per round |
 
-Files: `nyse_floor.py` (floor, brains, Alpaca adapter), `stock_ml.py` (features, labels, model loading), `train_stock_models.py`, `cpp/stock_engine.cpp`, `build_cpp.sh`, tests in `test_nyse_floor.py` (`python3 -m pytest -q test_nyse_floor.py`, no Alpaca account needed).
+Files: `nyse_floor.py` (floor, brains, Alpaca adapter), `macd_climax.py` (climax and rock bottom), `floor_ceiling.py` (support / resistance), `stock_ml.py` (features, labels, model loading), `train_stock_models.py`, `cpp/stock_engine.cpp`, `build_cpp.sh`, tests in `test_nyse_floor.py` (`python3 -m pytest -q test_nyse_floor.py`, no Alpaca account needed).
 
 ---
 

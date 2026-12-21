@@ -23283,6 +23283,14 @@ def _sell_stocks_body(lock):
                     to_remove.append((symbol, filled_qty, notional / filled_qty))
                 continue
 
+            # NYSE Trading Floor buys: while a MACD climax switch is ON the floor's
+            # Exit Desk alone sells them (climax or 5% stop). The stale exit above,
+            # dashboard SELL ALL and the 3:45pm sweep still apply. manages() turns
+            # False if the Exit Desk stops checking, and these exits take over again.
+            if NYSE_FLOOR is not None and NYSE_FLOOR.manages(symbol, qty, bought_price):
+                print(f"[nyse floor] {symbol}: {gain_now*100:+.2f}% -- Exit Desk manages this sale.")
+                continue
+
             # ---------------- Regime playbook exits ----------------
             # Positions tagged 'pb:<regime>:<stop>:<target|close>' exit ONLY on
             # their backtested fixed stop / target; anything still open is
@@ -26020,6 +26028,14 @@ Only install it if this fingerprint matches the one printed in the robot's termi
                     NYSE_FLOOR.set_buying(bool(msg.get('enabled')))
             except Exception as e:
                 logging.error('[nyse floor] toggle failed: %s', e)
+
+        # ---- NYSE Trading Floor strategy switches (buying hours, MACD climax, ...) ----
+        elif cmd == 'nyse_floor_switch':
+            try:
+                if NYSE_FLOOR is not None:
+                    NYSE_FLOOR.set_switch(msg.get('name'), msg.get('enabled'))
+            except Exception as e:
+                logging.error('[nyse floor] switch failed: %s', e)
 
         # ---- NYSE Trading Floor Kelly sizing switch ----
         elif cmd == 'nyse_floor_kelly':
