@@ -298,21 +298,21 @@ def test_round_that_runs_past_315_does_not_buy(tmp_path):
 
 def test_exits_run_outside_buy_hours(tmp_path):
     b = FakeBroker(make_bars())
-    b.held["AAPL"] = {"qty": 1.0, "avg": 100.0, "price": 94.9}
+    b.held["AAPL"] = {"qty": 1.0, "avg": 100.0, "price": 98.9}
     f = floor(tmp_path, b, climax=1)
     f.now = lambda: et(2026, 12, 21, 15, 40)
     f.open["AAPL"] = {"t": f.now() - 60, "avg": None, "qty": None, "peak": 0.0, "dollars": 100.0}
     f.exits()
-    assert b.sold == ["AAPL"] and "5% stop loss" in text(f)
+    assert b.sold == ["AAPL"] and "1% stop loss" in text(f)
 
 
 def test_switch_defaults_exclusive_and_saved(tmp_path):
     b = FakeBroker(make_bars())
     f = nf.NYSETradingFloor(b, lambda: [], state_path=tmp_path / "s.json")
-    assert f.snapshot()["switches"] == {"buy_hours": True, "climax1": True, "climax2": False, "stop5": True,
+    assert f.snapshot()["switches"] == {"buy_hours": True, "climax1": True, "climax2": False, "stop": True,
                                         "green_wave": True, "rock_bottom": False}
     f.set_switch("climax2", True); f.set_switch("climax1", False); f.set_switch("buy_hours", False)
-    for bad in (("nope", True), ("stop5", "yes"), ("climax_mode", True)):
+    for bad in (("nope", True), ("stop", "yes"), ("climax_mode", True)):
         with pytest.raises(ValueError):
             f.set_switch(*bad)
     g = nf.NYSETradingFloor(b, lambda: [], state_path=tmp_path / "s.json").snapshot()["switches"]
@@ -333,7 +333,7 @@ def replay(tmp_path, bought_in, green_wave=True, mode=1, avg=None):
              and (h[k - 1] > 0) == (bought_in == "green"))
     b = FakeBroker(bars)
     f = floor(tmp_path, b, climax=mode)
-    f.sw["green_wave"] = green_wave
+    f.sw["green_wave"], f.sw["stop"] = green_wave, False      # climax rule only
     b.held["AAPL"] = {"qty": 1.0, "avg": avg or bars[i][3], "price": bars[i][3]}
     f.open["AAPL"] = {"t": bars[i][0], "avg": None, "qty": None, "peak": 0.0, "dollars": 100.0}
     b.quote = (0, 0, 0, 0)
@@ -452,3 +452,31 @@ def test_manages_only_live_floor_positions(tmp_path):
     f.now = lambda: NOON
     f.sw["climax_mode"] = 0
     assert not f.manages(sym)
+
+
+def test_stop_is_one_percent_and_old_saved_choice_is_kept(tmp_path):
+    b = FakeBroker(make_bars())
+    b.held["AAPL"] = {"qty": 1.0, "avg": 100.0, "price": 99.05}
+    f = floor(tmp_path, b, climax=1)
+    f.open["AAPL"] = {"t": NOON, "avg": None, "qty": None, "peak": 0.0, "dollars": 100.0}
+    f.exits()
+    assert not b.sold
+    b.held["AAPL"]["price"] = 98.99
+    f.exits()
+    assert b.sold == ["AAPL"]
+    (tmp_path / "old.json").write_text('{"switches": {"stop5": false}}')
+    assert nf.NYSETradingFloor(b, lambda: [], state_path=tmp_path / "old.json").sw["stop"] is False
+
+
+@pytest.mark.parametrize("gain,sold", [(0.01, True), (0.009, False)])
+def test_green_wave_captures_one_cent_or_more(tmp_path, monkeypatch, gain, sold):
+    import macd_climax as mc
+    monkeypatch.setattr(mc, "climax_reached", lambda *a, sell_current=False: (sell_current, "climax", 1))
+    b = FakeBroker(make_bars())
+    b.quote = (0, 0, 0, 0)
+    b.held["AAPL"] = {"qty": 0.5, "avg": 100.0, "price": 100.0 + gain * 2}
+    f = floor(tmp_path, b, climax=1)
+    f.open["AAPL"] = {"t": NOON, "avg": None, "qty": None, "peak": 0.0, "dollars": 50.0}
+    b.b = [(NOON - 60 * (200 - i), 100, 100, 100.0, 1.0) for i in range(200)]
+    f.exits()
+    assert bool(b.sold) == sold

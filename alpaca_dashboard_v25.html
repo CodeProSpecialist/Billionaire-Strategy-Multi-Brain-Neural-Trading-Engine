@@ -904,13 +904,13 @@ _markView();
     <h3>How the floor sells</h3>
     <p>With a climax switch ON, floor-bought positions are sold only at a MACD green-bar climax (top of the green
       histogram swing, before the next red trough), at a profit or a loss. Bought mid green wave? That wave is skipped,
-      unless "Sell during current green wave" is ON: then its climax is sold if it is a profit. Only one climax switch
-      can be ON. Near the peak the floor switches to 5-second candles. The 5% stop loss works only while a climax
+      unless "Sell during current green wave" is ON: then its climax is sold once the position is up $0.01 or more. Only one climax switch
+      can be ON. Near the peak the floor switches to 5-second candles. The 1% stop loss works only while a climax
       switch is ON. With both climax switches OFF the floor uses its percent take profit, stop, momentum fade and time cut.
       The robot's 3:45 PM closing sweep and SELL ALL always apply.</p>
     <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="climax1" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="climax1">1st MACD climax: —</span></label>
     <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="climax2" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="climax2">2nd MACD climax: —</span></label>
-    <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="stop5" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="stop5">5% stop loss: —</span></label>
+    <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="stop" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="stop">1% stop loss: —</span></label>
     <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="green_wave" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="green_wave">Sell during current green wave: —</span></label>
     <label class="nyf-opt"><span class="nyf-switch"><input type="checkbox" data-nyfsw="rock_bottom" disabled><span class="nyf-slider"></span></span><span data-nyfsw-text="rock_bottom">Buy only at rock bottom: —</span></label>
     <p style="margin-bottom:0">Buy only at rock bottom: the brains still vote as normal, but a BUY vote is banked instead of placed.
@@ -3764,7 +3764,7 @@ function renderDecisions(list) {
 
 // ═══ NYSE Trading Floor Dialogue ═══
 const NYF_SW = {buy_hours: 'Buying hours 10:00 AM – 3:15 PM Eastern', climax1: '1st MACD climax', climax2: '2nd MACD climax',
-  stop5: '5% stop loss', green_wave: 'Sell during current green wave', rock_bottom: 'Buy only at rock bottom'};
+  stop: '1% stop loss', green_wave: 'Sell during current green wave', rock_bottom: 'Buy only at rock bottom'};
 const __nyfSwSaving = {};
 let __nyfKey = '', __nyfSaving = false, __nyfDollarsDirty = false, __nyfKellySaving = false;
 function renderNyseFloor(f) {

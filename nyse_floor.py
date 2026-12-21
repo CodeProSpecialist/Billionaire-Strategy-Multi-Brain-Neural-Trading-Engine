@@ -16,7 +16,7 @@ Brains at the table:
   Floor Chair         - counts the votes and decides BUY or WAIT
   Execution Desk      - sends the dollar (fractional) market order
   Exit Desk           - with a MACD climax switch ON, sells only at the 1st / 2nd green-bar
-                        climax (macd_climax.py) or the 5% stop loss; with both OFF,
+                        climax (macd_climax.py) or the 1% stop loss; with both OFF,
                         momentum fade, take profit, stop loss, time cut
 
 A model brain whose model is missing, or failed its test on unseen data, says so
@@ -26,7 +26,7 @@ majority of voting brains agree, the Risk Manager approves, and BUYING is ON.
 
 Strategy switches (dashboard, saved in nyse_floor_state.json) follow the stock rules of
 the Kalshi metals robot: buying hours 10:00 AM - 3:15 PM Eastern, 1st / 2nd MACD climax,
-5% stop loss, sell during current green wave, buy only at rock bottom.
+1% stop loss, sell during current green wave, buy only at rock bottom.
 """
 import json
 import logging
@@ -72,10 +72,11 @@ MIN_PRINTS = 20            # prints in the last 3 minutes, else "thin market"
 MAX_SPREAD = 0.003         # 0.30% of price
 OPEN_WAIT, CLOSE_STOP = 5, 20   # minutes after the open / before the close with no new buys
 BUY_START, BUY_END = (10, 0), (15, 15)   # Eastern; "Buying hours" switch
-CLIMAX_STOP = 0.05         # 5% stop loss, only while a MACD climax switch is ON
+CLIMAX_STOP = 0.01         # 1% stop loss, only while a MACD climax switch is ON
+MIN_PROFIT = 0.01          # dollars on the whole position: the least a green-wave climax sells for
 BANK_TTL = 4 * 3600        # a banked BUY vote waits up to 4 hours for its red trough
 BARS_EVERY = 20            # seconds between 1-minute bar refreshes for held / banked stocks
-SWITCH_DEFAULTS = {"buy_hours": True, "climax_mode": 1, "stop5": True, "green_wave": True, "rock_bottom": False}
+SWITCH_DEFAULTS = {"buy_hours": True, "climax_mode": 1, "stop": True, "green_wave": True, "rock_bottom": False}
 MODEL_NAMES = ("XGBoost Brain", "TensorFlow Brain", "scikit-learn Brain")
 
 
@@ -278,6 +279,8 @@ class NYSETradingFloor:
         self.open = st.get("open", {})          # symbol -> {t, avg, qty, peak, dollars}
         self.sw = dict(SWITCH_DEFAULTS)
         saved = st.get("switches") if isinstance(st.get("switches"), dict) else {}
+        if "stop5" in saved:                    # the switch's name when the stop was 5%
+            saved.setdefault("stop", saved["stop5"])
         for k, dflt in SWITCH_DEFAULTS.items():
             v = saved.get(k)
             if type(v) is type(dflt) and (k != "climax_mode" or v in (0, 1, 2)):
@@ -345,7 +348,7 @@ class NYSETradingFloor:
                       f"Buying hours OFF: buys from {OPEN_WAIT} minutes after the open until {CLOSE_STOP} minutes before the close."),
         "climax1": ("Exit Desk sells at the 1st MACD green-bar climax.", None),
         "climax2": ("Exit Desk sells at the 2nd MACD green-bar climax.", None),
-        "stop5": ("5% stop loss ON.", "5% stop loss OFF."),
+        "stop": ("1% stop loss ON.", "1% stop loss OFF."),
         "green_wave": ("Sell during current green wave ON.", "Sell during current green wave OFF."),
         "rock_bottom": ("Buy only at rock bottom ON: BUY votes are banked for the next MACD red trough.",
                         "Buy only at rock bottom OFF: BUY votes are bought right away."),
@@ -378,7 +381,7 @@ class NYSETradingFloor:
 
     def exit_rule_text(self):
         if self.sw["climax_mode"]:
-            return (f"MACD climax #{self.sw['climax_mode']}" + (", 5% stop loss" if self.sw["stop5"] else ", no stop loss"))
+            return (f"MACD climax #{self.sw['climax_mode']}" + (", 1% stop loss" if self.sw["stop"] else ", no stop loss"))
         return f"momentum fade, +{TAKE_PROFIT:.1%} take profit, -{STOP_LOSS:.1%} stop, {TIME_CUT // 60} min cut"
 
     def hours_ok(self):
@@ -420,7 +423,7 @@ class NYSETradingFloor:
         with self.lock:
             return {"enabled": self.buying, "kelly": self.kelly, "lines": list(self.lines), "open": dict(self.open),
                     "switches": {"buy_hours": self.sw["buy_hours"], "climax1": self.sw["climax_mode"] == 1,
-                                 "climax2": self.sw["climax_mode"] == 2, "stop5": self.sw["stop5"],
+                                 "climax2": self.sw["climax_mode"] == 2, "stop": self.sw["stop"],
                                  "green_wave": self.sw["green_wave"], "rock_bottom": self.sw["rock_bottom"]},
                     "hours_open": buy_hours_open(self.now()), "exit_rule": self.exit_rule_text(),
                     "banked": sorted(self.bank),
@@ -675,7 +678,7 @@ class NYSETradingFloor:
             rec["peak"] = max(rec.get("peak") or 0.0, pct)
             age = now - rec["t"]
             why = None
-            if climax:                   # a climax switch is ON: it alone decides (plus its 5% stop)
+            if climax:                   # a climax switch is ON: it alone decides (plus its 1% stop)
                 try:
                     why = self._climax_exit(sym, rec, pos, pct, now)
                 except Exception as exc:
@@ -717,8 +720,8 @@ class NYSETradingFloor:
 
     def _climax_exit(self, sym, rec, pos, pct, now):
         """Reason to sell now under the MACD climax switches, or None."""
-        if self.sw["stop5"] and pct <= -CLIMAX_STOP:
-            return f"5% stop loss at {pct:+.2%}"
+        if self.sw["stop"] and pct <= -CLIMAX_STOP:
+            return f"1% stop loss at {pct:+.2%}"
         bars = _closes(self._fresh_bars([sym])[sym])
         if not bars:
             return None
@@ -732,8 +735,8 @@ class NYSETradingFloor:
         bought = max(rec["t"], bars[0][0])     # held longer than the bar history: count from its start
         cur, mode = self.sw["green_wave"], self.sw["climax_mode"]
         go, why, _ = macd_climax.climax_reached(bars, bought, mode, live, sell_current=cur)
-        if go and cur and self._sell_price(sym, pos["price"]) <= pos["avg"]:
-            # The current wave's climax is no profit: skip that wave, as if the switch were OFF.
+        if go and cur and (self._sell_price(sym, pos["price"]) - pos["avg"]) * pos["qty"] < MIN_PROFIT - 1e-9:
+            # Under $0.01 profit at the current wave's climax: skip that wave, as if the switch were OFF.
             go, why, _ = macd_climax.climax_reached(bars, bought, mode, live)
         return f"{why}, {pct:+.2%}" if go else None
 

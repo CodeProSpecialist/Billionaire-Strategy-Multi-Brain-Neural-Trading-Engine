@@ -23277,7 +23277,7 @@ def _sell_stocks_body(lock):
                 continue
 
             # NYSE Trading Floor buys: while a MACD climax switch is ON the floor's
-            # Exit Desk alone sells them (climax or 5% stop). The stale exit above,
+            # Exit Desk alone sells them (climax or 1% stop). The stale exit above,
             # dashboard SELL ALL and the 3:45pm sweep still apply. manages() turns
             # False if the Exit Desk stops checking, and these exits take over again.
             if NYSE_FLOOR is not None and NYSE_FLOOR.manages(symbol, qty, bought_price):

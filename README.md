@@ -47,7 +47,7 @@ Beside it runs a second desk, the **NYSE Trading Floor**: once a minute a Moment
 | **Regimes that trade** | Bull and sideways only, using the **identical** rule. Bear and panic buy nothing |
 | **Exit signal** | Playbook 2% stop / 3% target, plus the chandelier ATR trail, profit-monitor giveback, round-trip rescue, hard stop and the 3:45pm sweep — none of them gated by the buy window |
 | **Sizing** | One-third Kelly from each stock's own trade record (dashboard switch, on by default), ATR risk sizing otherwise; **every buy is capped to available cash / buying power minus a $5 reserve** |
-| **NYSE Trading Floor** | Second desk: Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains vote each minute; dollar-box or Kelly sizing; buys 10:00 AM – 3:15 PM Eastern (switch); exits at the MACD green-bar climax or a 5% stop. **Buying starts OFF** |
+| **NYSE Trading Floor** | Second desk: Momentum, Order Book, XGBoost, TensorFlow and scikit-learn brains vote each minute; dollar-box or Kelly sizing; buys 10:00 AM – 3:15 PM Eastern (switch); exits at the MACD green-bar climax or a 1% stop. **Buying starts OFF** |
 | **Hold time** | Minutes, not days — most winners are 5-minute moves; a runner is allowed up to an hour while RSI stays elevated |
 | **Overnight** | Anything green by a penny is sold before the bell; losers may carry up to two trading days |
 | **Data** | Alpaca IEX daily bars (fast path), yfinance for intraday 1m/5m and fallback |
@@ -510,7 +510,7 @@ A second buying desk that runs beside the main strategy. Every minute during the
 | **Risk Manager** | **buying hours 10:00 AM – 3:15 PM Eastern** (switch); no buys the first 5 or last 20 minutes of the session; pattern-day-trader guard (accounts under $25,000 with 3 day trades); max 3 floor positions; $50 daily loss limit; thin markets (spread > 0.30% or < 20 prints in 3 minutes); blacklist; already-held stocks; and the cash cap below |
 | **Floor Chair** | buys only when the Order Book Brain agrees, a voting model brain agrees (or Momentum when no model can vote), and a majority of voting brains agree |
 | **Execution Desk** | fractional market buy |
-| **Exit Desk** | with a MACD climax switch ON (the default): sells only at that green-bar climax or the 5% stop loss. With both climax switches OFF: +0.6% take profit, −0.6% stop, momentum fade (peaked ≥ +0.25% then gave back 0.20%), or a 15-minute time cut. Keeps managing open floor positions even with buying OFF |
+| **Exit Desk** | with a MACD climax switch ON (the default): sells only at that green-bar climax or the 1% stop loss. With both climax switches OFF: +0.6% take profit, −0.6% stop, momentum fade (peaked ≥ +0.25% then gave back 0.20%), or a 15-minute time cut. Keeps managing open floor positions even with buying OFF |
 
 ### Controls on the tile
 
@@ -529,8 +529,8 @@ The same stock strategy and rules as the Kalshi metals robot. All are saved in `
 | **Buying hours 10:00 AM – 3:15 PM Eastern** | ON | The floor buys only in these hours, on NYSE market days (`pandas_market_calendars`: holidays skipped, stops early on half days). OFF: from 5 minutes after the open until 20 minutes before the close. Never limits selling |
 | **1st MACD climax** | ON | Sell at the top of the first MACD green-bar wave after the buy, at a profit or a loss |
 | **2nd MACD climax** | OFF | Sell at the second wave instead. Only one climax switch can be ON |
-| **5% stop loss** | ON | Sell 5% under the entry price. Works only while a climax switch is ON |
-| **Sell during current green wave** | ON | Bought mid green wave: sell at that wave's climax if it is a profit. OFF: skip that wave |
+| **1% stop loss** | ON | Sell 1% under the entry price. Works only while a climax switch is ON |
+| **Sell during current green wave** | ON | Bought mid green wave: sell at that wave's climax if the position is up **$0.01 or more** in total. OFF: skip that wave |
 | **Buy only at rock bottom** | OFF | Bank BUY votes and buy in the middle of the next MACD red trough |
 
 The climax is read on 1-minute bars; while the histogram is green the Exit Desk also checks 5-second candles every 5 seconds. With a climax switch ON there is no time cut, so a floor position can be held for hours. The main strategy's own profit monitor and stops leave floor positions to the Exit Desk, but the 3:45 PM closing sweep, the stale-position exit and **SELL ALL** still apply. If the Exit Desk stops checking for 90 seconds, the main strategy's exits take over.
