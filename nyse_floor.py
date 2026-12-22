@@ -325,8 +325,11 @@ def momentum_vote(x):
 
 # ============================================================= the floor
 class NYSETradingFloor:
-    def __init__(self, broker, symbols_fn, blocked_fn=None, state_path=STATE_PATH, clock=time.time, kelly_fn=None):
+    def __init__(self, broker, symbols_fn, blocked_fn=None, state_path=STATE_PATH, clock=time.time, kelly_fn=None,
+                 dialogue_log=None, order_note=None):
         self.broker, self.symbols_fn, self.blocked_fn = broker, symbols_fn, blocked_fn or (lambda s: False)
+        self.dialogue_log = dialogue_log  # nyse-trading-floor.log, or None
+        self.order_note = order_note or (lambda symbol, source, why: None)     # order history: who orders, and why
         self.kelly_fn = kelly_fn          # symbol -> Kelly fraction of equity, None/0 when no edge or history
         self.state_path, self.now = Path(state_path), clock
         self.lines = deque(maxlen=120)
@@ -381,6 +384,8 @@ class NYSETradingFloor:
         with self.lock:
             self.lines.append({"t": int(self.now()), "who": who, "text": text})
         LOG.info("[nyse floor] %s: %s", who, text)
+        if self.dialogue_log is not None:
+            self.dialogue_log.info("%s: %s", who, text)
 
     def set_buying(self, on):
         with self.lock:
@@ -644,7 +649,8 @@ class NYSETradingFloor:
             if not rb:
                 self.bank.setdefault(sym, self.now())
                 return self.say("Floor Chair", f"BUY vote for {sym} banked. Waiting for the middle of the next MACD red trough to buy it.")
-        self._buy(sym, f"{n_yes}/{len(votes)} brains agree", bars[sym], quotes[sym][2])
+        yes = ", ".join(k2.replace(" Brain", "") for k2, v in votes.items() if v)
+        self._buy(sym, f"{n_yes}/{len(votes)} brains agree ({yes})", bars[sym], quotes[sym][2])
 
     def _say_feed(self, scan):
         """Name the stock feed in the dialogue, whenever it changes."""
@@ -673,6 +679,7 @@ class NYSETradingFloor:
         if not self.hours_ok():      # the round can start at 3:14 and finish after 3:15
             return self.say("Risk Manager", f"Buying hours ended at 3:15 PM Eastern; {sym} not bought.")
         self.say("Floor Chair", f"BUY {sym}: {why}. Sending ${size[0]:,.2f} order ({size[1]}).")
+        self.order_note(sym, "NYSE trading floor", why)
         try:
             done, line = self.broker.buy_notional(sym, size[0])
         except Exception as exc:
@@ -792,6 +799,7 @@ class NYSETradingFloor:
                 why = f"{TIME_CUT // 60}-minute cut at {pct:+.2%}"
             if not why:
                 continue
+            self.order_note(sym, "NYSE trading floor", why)
             try:
                 ok, line = self.broker.sell_all(sym)
             except Exception as exc:

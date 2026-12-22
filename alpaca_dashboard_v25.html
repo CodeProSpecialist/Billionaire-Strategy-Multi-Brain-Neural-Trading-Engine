@@ -623,14 +623,26 @@ _markView();
     </div>
   </div>
 
-  <div class="card">
-    <div class="card-hd"><h2>📋 Recent Trades</h2></div>
-    <div class="card-bd scroll-y" style="max-height:400px;">
-      <table id="trades-tbl">
-        <thead><tr><th>Symbol</th><th>Side</th><th class="right">Qty</th><th class="right">Price</th><th>Date</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
+</div>
+
+<style>
+.oh-counts{display:flex;flex-wrap:wrap;gap:10px;padding:12px 14px}
+.oh-box{background:#0e121b;border-radius:6px;padding:8px 14px;min-width:150px}
+.oh-box span{display:block;color:var(--fg3);font-size:12px}
+.oh-box b{font-size:18px}
+#order-tbl{width:100%;font-size:13px}
+#order-tbl td{vertical-align:top;white-space:nowrap}
+#order-tbl td.oh-why{white-space:normal;min-width:220px;color:var(--fg2)}
+</style>
+<div class="card full-row" style="margin-top:10px;" id="orderHistoryCard">
+  <div class="card-hd"><h2>📋 Order History — every brain</h2><span class="tag" id="oh-tag">—</span></div>
+  <div class="oh-counts" id="oh-counts"></div>
+  <div class="card-bd scroll-y" style="max-height:520px;overflow-x:auto">
+    <table id="order-tbl">
+      <thead><tr><th>Time (New York)</th><th>Side</th><th>Symbol</th><th>Ordered by</th><th class="right">Shares</th><th class="right">Price</th><th>Status</th><th class="right">Profit</th><th>Result</th><th>Why</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div id="oh-empty" style="color:var(--fg3);text-align:center;padding:20px;">No orders yet</div>
   </div>
 </div>
 
@@ -1655,7 +1667,7 @@ function render(s) {
   renderMonitoredSymbols(s.monitored_symbols);
   renderDaytradeScans(s.daytrade_scans);
   renderProfitMonitor(s.profit_monitor);
-  renderTrades(s.recent_trades);
+  renderOrderHistory(s.order_history);
   renderMuted(s.muted_symbols);
   renderBlacklist(s.blacklist);
   // P0 fix: renderFloor removed — renderTradingFloor(s.trading_floor)
@@ -2997,20 +3009,38 @@ function renderProfitMonitor(pm) {
   }).join('');
 }
 
-function renderTrades(t) {
-  const tbody = document.querySelector('#trades-tbl tbody');
-  tbody.innerHTML = '';
-  if (!t) return;
-  const rev = t.slice().reverse();
-  for (const tr of rev) {
-    if (tr.error) continue;
-    const sc = tr.action === 'buy' ? 'green' : 'red';
-    tbody.innerHTML += `<tr>
-      <td><b>${tr.symbol}</b></td>
-      <td class="${sc}">${(tr.action||'').toUpperCase()}</td>
-      <td class="right">${fmt.num(tr.qty, 4)}</td>
-      <td class="right">${fmt.usd(tr.price)}</td>
-      <td>${tr.date}</td></tr>`;
+let _ohKey = '';
+function renderOrderHistory(h) {
+  const tag = document.getElementById('oh-tag'), empty = document.getElementById('oh-empty');
+  if (!h || h.error) { tag.textContent = 'unavailable'; if (h && h.error) empty.textContent = h.error; return; }
+  const key = JSON.stringify(h);
+  if (key === _ohKey) return;          // unchanged: keep the scroll position and any selection
+  _ohKey = key;
+  const money = v => (v < 0 ? '-$' : '+$') + Math.abs(v).toFixed(Math.abs(v) < 1 ? 4 : 2);
+  const el = (name, text, cls) => { const x = document.createElement(name); x.textContent = text; if (cls) x.className = cls; return x; };
+  tag.textContent = h.total.wins + ' W / ' + h.total.losses + ' L';
+  const counts = document.getElementById('oh-counts'); counts.replaceChildren();
+  const box = (title, c) => {
+    const n = c.wins + c.losses, d = document.createElement('div'); d.className = 'oh-box';
+    d.append(el('span', title), el('b', c.wins + ' W / ' + c.losses + ' L'),
+             el('span', (n ? (100 * c.wins / n).toFixed(0) + '% wins · ' : '') + money(c.pnl), c.pnl > 0 ? 'green' : c.pnl < 0 ? 'red' : ''));
+    counts.append(d);
+  };
+  box('Today', h.today); box('All recorded trades', h.total);
+  Object.entries(h.by_source).forEach(([name, c]) => box('Bought by ' + name, c));
+  const body = document.querySelector('#order-tbl tbody'); body.replaceChildren();
+  empty.style.display = h.orders.length ? 'none' : 'block';
+  for (const o of h.orders) {
+    const tr = document.createElement('tr'), buy = o.side === 'buy';
+    const when = new Date((o.filled_ts || o.ts) * 1000).toLocaleString('en-US',
+      {timeZone: 'America/New_York', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit'});
+    const result = o.counted ? (o.trade_pnl > 0 ? 'WIN' : 'LOSS') : (o.pnl != null ? 'part of a trade' : '');
+    tr.append(el('td', when), el('td', o.side.toUpperCase(), buy ? 'green' : 'red'), el('td', o.symbol), el('td', o.source),
+      el('td', o.qty ? Number(o.qty).toFixed(4) : '—', 'right'), el('td', fmt.usd(o.price), 'right'),
+      el('td', o.status.replaceAll('_', ' ') + (o.type !== 'market' ? ' · ' + o.type.replaceAll('_', ' ') : '')),
+      el('td', o.pnl == null ? '—' : money(o.pnl), 'right ' + (o.pnl > 0 ? 'green' : o.pnl < 0 ? 'red' : '')),
+      el('td', result, result === 'WIN' ? 'green' : result === 'LOSS' ? 'red' : ''), el('td', o.why || '', 'oh-why'));
+    body.append(tr);
   }
 }
 

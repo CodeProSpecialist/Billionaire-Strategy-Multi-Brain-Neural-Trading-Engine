@@ -4608,6 +4608,7 @@ try:
                         if px > 0:
                             LEGACY_BRAINS.push_prices({symbol: px})
                     except Exception: pass
+                    _ledger_note(symbol, 'Brain Room', 'Brain Room buy order')
                     o = api.submit_order(
                         symbol=symbol, notional=n, side='buy',
                         type='market', time_in_force='day')
@@ -4630,6 +4631,7 @@ try:
                     if qty <= 0:
                         return {"ok": False, "error": f"no position {symbol}"}
                     px = get_current_price(symbol)
+                    _ledger_note(symbol, 'Brain Room', 'Brain Room sell order')
                     o = api.submit_order(
                         symbol=symbol, qty=str(qty), side='sell',
                         type='market', time_in_force='day')
@@ -10371,6 +10373,25 @@ APIBASEURL = os.getenv('APCA_API_BASE_URL')
 
 api = tradeapi.REST(APIKEYID, APISECRETKEY, APIBASEURL)
 
+# Order history + win / loss count: every order through `api`, from every brain, is recorded
+# with its real Alpaca fill. See order_ledger.py. Trading goes on without it if it fails.
+try:
+    import order_ledger as _order_ledger
+    ORDER_LEDGER = _order_ledger.OrderLedger()
+    ORDER_LEDGER.wrap(api)
+except Exception as _ole:
+    ORDER_LEDGER = None
+    logging.error('[order history] could not start: %s', _ole, exc_info=True)
+
+
+def _ledger_note(symbol, source, why):
+    """Tell the order history who is about to order, and why. Never raises."""
+    try:
+        if ORDER_LEDGER is not None:
+            ORDER_LEDGER.note(symbol, source, why)
+    except Exception as _e:
+        logging.warning('[order history] note %s: %s', symbol, _e)
+
 # ---------------- Alpaca-py market data client (free-plan IEX feed) ----------
 # Coexists with the legacy alpaca_trade_api trading client above -- both use
 # the same API key/secret. This client is READ-ONLY market data (no order
@@ -15152,6 +15173,8 @@ def note_exit_reason(symbol, reason):
     """
     try:
         _EXIT_REASON_NOTES[str(symbol).upper()] = str(reason or '')
+        if ORDER_LEDGER is not None:
+            ORDER_LEDGER.explain(symbol, reason)
     except Exception:
         pass
 
@@ -22103,6 +22126,7 @@ def _buy_stocks_body(symbols_to_buy_list, lock):
                         pass
                     continue
 
+                _ledger_note(api_symbol, 'Main strategy', reason)
                 buy_order = api.submit_order(
                     symbol=api_symbol,
                     notional=notional,
@@ -24856,6 +24880,7 @@ def print_portfolio_gain_summary(force=False):
 #     "account": {"equity": float, "buying_power": float, "cash": float, "exposure": float, "margin_ratio": float},
 #     "positions": [{symbol, qty, avg_price, current_price, gain_pct, gain_usd, entry_atr}],
 #     "recent_trades": [{symbol, action, qty, price, date}],
+#     "order_history": {orders: [{ts, symbol, side, source, why, status, qty, price, pnl, trade_pnl}], total, today, by_source: {wins, losses, pnl}},
 #     "regime": {"regime": str, "vix": float, "weak_bull_downgraded": bool},
 #     "governor": {"can_trade": bool, "reason": str, "consec_losses": int, "day_locked": bool},
 #     "backtest_brain": {"mode": str, "threshold": float, "cached": int},
@@ -26586,6 +26611,13 @@ Only install it if this fingerprint matches the one printed in the robot's termi
             } for r in rows]
         except Exception as e:
             state['recent_trades'] = [{'error': str(e)}]
+
+        # Order history of every brain, with the win / loss count
+        try:
+            state['order_history'] = (ORDER_LEDGER.snapshot() if ORDER_LEDGER is not None
+                                      else {'error': 'order history not running'})
+        except Exception as e:
+            state['order_history'] = {'error': str(e)}
 
         # Regime
         try:
@@ -31276,6 +31308,27 @@ def v18_autonomy_review(trigger="daily"):
 NYSE_FLOOR = None
 
 
+def _count_brain_close(row):
+    """A trade the NYSE floor or the Brain Room closed: add it to that stock's win / loss
+    record. The main strategy already counts its own closes in sell_stocks()."""
+    if row.get('source') not in ('NYSE trading floor', 'Brain Room'):
+        return
+    sym, pnl = row['symbol'], float(row['trade_pnl'])
+    PERSYMBOL.record(to_yf(sym), pnl > 0, pnl)
+    logging.info('WIN/LOSS %s %s $%+.4f (%s)', sym, 'WIN' if pnl > 0 else 'LOSS', pnl, row['source'])
+    # A restart copies every open position into the local database. Drop this one, or the
+    # next startup would settle the same trade a second time.
+    sess = Session()
+    try:
+        sess.query(Position).filter(Position.symbols.in_([sym, to_yf(sym)])).delete(synchronize_session=False)
+        sess.commit()
+    except Exception as _e:
+        sess.rollback()
+        logging.error('[order history] position row of %s not cleared: %s', sym, _e)
+    finally:
+        sess.close()
+
+
 def start_nyse_trading_floor():
     """Bring up the NYSE Trading Floor (nyse_floor.py) on its own threads."""
     global NYSE_FLOOR
@@ -31308,8 +31361,16 @@ def start_nyse_trading_floor():
         # from that stock's closed-trade record.
         return PERSYMBOL.kelly_fraction(to_yf(sym))
 
+    _dialogue = None
+    try:
+        _dialogue = _order_ledger.daily_log('nyse_floor_dialogue',
+                                            os.path.join(_BASE_DIR, 'nyse-trading-floor.log'))
+    except Exception as _e:
+        logging.error('[nyse floor] dialogue log not opened: %s', _e)
+
     NYSE_FLOOR = _nyse_floor.NYSETradingFloor(broker, _symbols, blocked_fn=_blocked,
-                                              kelly_fn=_kelly).start()
+                                              kelly_fn=_kelly, dialogue_log=_dialogue,
+                                              order_note=_ledger_note).start()
     print(f"[Startup] NYSE Trading Floor running (buying {'ON' if NYSE_FLOOR.buying else 'OFF'})", flush=True)
     return NYSE_FLOOR
 
@@ -31350,6 +31411,10 @@ def main():
     except Exception as _e:
         logging.error('[v18] could not enable brain room at startup: %s',
                       _e, exc_info=True)
+
+    if ORDER_LEDGER is not None:
+        ORDER_LEDGER.on_close = _count_brain_close
+        ORDER_LEDGER.start()
 
     # NYSE Trading Floor Dialogue: Momentum, Order Book, XGBoost, TensorFlow
     # and scikit-learn brains discuss the next stock buy every minute (C++23

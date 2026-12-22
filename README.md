@@ -397,13 +397,19 @@ Twelve months of trading days as a heat calendar. Brightness is the size of the 
 
 ![Nasdaq trading days calendar](docs/images/08-nasdaq-trading-days-calendar.png)
 
-### Live Positions · Profit Monitor · Recent Trades
+### Live Positions · Profit Monitor · Order History
 
-Per-position entry, live price, gain, and chandelier stop. The Profit Monitor tracks peak price and whether the trailing logic has **armed**, **touched** profit (sub-arm but printed a gain — a round-trip rescue candidate), or is still watching. Recent Trades is the last 25 fills straight from the SQLite trade history.
+Per-position entry, live price, gain, and chandelier stop. The Profit Monitor tracks peak price and whether the trailing logic has **armed**, **touched** profit (sub-arm but printed a gain — a round-trip rescue candidate), or is still watching.
 
-| | | |
-|---|---|---|
-| ![Live positions](docs/images/10-live-positions.png) | ![Profit monitor](docs/images/11-profit-monitor.png) | ![Recent trades](docs/images/12-recent-trades.png) |
+| | |
+|---|---|
+| ![Live positions](docs/images/10-live-positions.png) | ![Profit monitor](docs/images/11-profit-monitor.png) |
+
+**Order History** (`order_ledger.py`) replaces the old Recent Trades tile. Every order the robot sends to Alpaca passes through it, whichever brain sent it: the NYSE Trading Floor, the main strategy, the Brain Room, trailing stops, scale-outs, sweeps and SELL ALL. Each row shows who ordered it, why, the real filled shares and price from Alpaca, the profit, and WIN or LOSS. Orders Alpaca refused are listed too.
+
+- **Win / loss count:** today, all recorded trades, and separately for each buyer. A trade counts once, when its last shares are sold, with its partial sales added in. NYSE floor and Brain Room trades now also count in each stock's own win / loss record, which Kelly sizing and the losing-stock mute use. They do not trip the trade governor's loss-streak pause or the 72-hour blacklist.
+- **Older trades:** the first start imports up to 500 past orders from Alpaca, and each later start adds orders that filled while the robot was off. A sale whose buy is older than that shows no profit and is not counted.
+- **Files:** `order_history.sqlite3` keeps everything. `trade-orders.log` has one line per order event and `nyse-trading-floor.log` has the floor's whole dialogue; both start a new file daily and keep 7 days.
 
 ### 72h Auto Blacklist · Permanent Blacklist · Muted
 

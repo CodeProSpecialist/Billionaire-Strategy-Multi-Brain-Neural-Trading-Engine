@@ -16,6 +16,7 @@ brains/
 *.sqlite3
 blacklist.json
 *.log
+*.log.*
 
 # Trained model files
 *.keras
